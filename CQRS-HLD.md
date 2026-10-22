@@ -14,7 +14,7 @@
 | Channels in scope | Mobile Banking app (React Native), Internet Banking (React) — logged-in users (LI). Non-logged-in (NLI) journey is future scope. |
 | Scale baseline | 5.5 crore customers, 1.5 crore daily logins, 65+ backend microservices (MB + NB + Common Services) |
 | Platform | GCP (GKE, BigQuery, Cloud Logging, Pub/Sub, Memorystore Redis, Cloud SQL PostgreSQL + pgvector), **Neev AI Models** (private in-region model API), CRM, ServiceNow, Drishti AI (internal observability platform) |
-| Companion documents | `CQRS-LLD.md` (Low-Level Design), `CQRS-Resolution-Flow.md` (resolution flow diagram), `Autonomous-Banking-AI-Agent-BRD-PRD-HLD-LLD-Blueprint.md` (TJSA parent blueprint v2.4), `TJSA-Golang-Implementation-Plan.md` |
+| Companion documents | `CQRS-E2E-Architecture.md` (end-to-end diagrams and component inventory), `CQRS-LLD.md` (Low-Level Design), `CQRS-Resolution-Flow.md` (resolution flow diagram), `Autonomous-Banking-AI-Agent-BRD-PRD-HLD-LLD-Blueprint.md` (TJSA parent blueprint v2.4), `TJSA-Golang-Implementation-Plan.md` |
 | Audience | CTO, Head of Mobile Banking, Head of Internet Banking, Enterprise Architecture, AI/ML Architecture, Cyber Security, Risk & Compliance, Production Engineering / SRE (Drishti), Contact Center / CRM, Service Management (ServiceNow), Product Management |
 
 > **Statement labelling.** As in the parent blueprint, every material statement is a **FACT** (from inputs or the estate), a **DESIGN DECISION** (binding unless overturned by governance), an **ASSUMPTION** (must be validated), a **RECOMMENDATION**, or an **OPTION**.
