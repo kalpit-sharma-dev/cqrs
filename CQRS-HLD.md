@@ -6,14 +6,14 @@
 | Field | Value |
 |---|---|
 | Document | CQRS High-Level Design (HLD) |
-| Version | 1.0 |
+| Version | 1.1 |
 | Status | Draft for architecture review |
 | Date | 22 October 2026 |
 | Classification | Internal |
 | Product | CQRS — Customer Query Resolution System ("Ask CQR" in MB/NB) |
 | Channels in scope | Mobile Banking app (React Native), Internet Banking (React) — logged-in users (LI). Non-logged-in (NLI) journey is future scope. |
 | Scale baseline | 5.5 crore customers, 1.5 crore daily logins, 65+ backend microservices (MB + NB + Common Services) |
-| Platform | GCP (GKE, BigQuery, Cloud Logging, Pub/Sub, Memorystore Redis, Cloud SQL PostgreSQL + pgvector, Vertex AI), CRM, ServiceNow, Drishti AI (internal observability platform) |
+| Platform | GCP (GKE, BigQuery, Cloud Logging, Pub/Sub, Memorystore Redis, Cloud SQL PostgreSQL + pgvector), **Neev AI Models** (private in-region model API), CRM, ServiceNow, Drishti AI (internal observability platform) |
 | Companion documents | `CQRS-LLD.md` (Low-Level Design), `CQRS-Resolution-Flow.md` (resolution flow diagram), `Autonomous-Banking-AI-Agent-BRD-PRD-HLD-LLD-Blueprint.md` (TJSA parent blueprint v2.4), `TJSA-Golang-Implementation-Plan.md` |
 | Audience | CTO, Head of Mobile Banking, Head of Internet Banking, Enterprise Architecture, AI/ML Architecture, Cyber Security, Risk & Compliance, Production Engineering / SRE (Drishti), Contact Center / CRM, Service Management (ServiceNow), Product Management |
 
@@ -31,6 +31,7 @@
 |---|---|---|---|
 | 0.1 | 22 Oct 2026 | Architecture | First consolidated draft from the CQRS AI Agent draft, Drishti→CQRS safe-pipeline notes, RCA trigger logic, resolution-flow cases, poster slides and proposal deck |
 | 1.0 | 22 Oct 2026 | Architecture | Review-ready HLD; aligned with TJSA blueprint v2.4 conventions (Go platform, CQRS Query/Command planes, GCP estate) |
+| 1.1 | 22 Oct 2026 | Architecture | Production cost chapter: Neev AI Models token economics, application-log controls, and Cloud Audit **Data Access** log policy for 1.5 crore daily logins (§10.16, §13.2, §20). LLD v1.1 is the implementation of this chapter |
 
 ### 0.2 Approvals (to be completed)
 
@@ -58,7 +59,7 @@ CQRS — Customer Query Resolution System (space home)
 ├── 06 HLD — Integration architecture                (HLD §14)
 ├── 07 HLD — Security, privacy & compliance          (HLD §15–§16)
 ├── 08 HLD — NFRs, resilience, DR                    (HLD §17)
-├── 09 HLD — Observability, deployment, cost         (HLD §18–§20)
+├── 09 HLD — Observability, deployment, cost         (HLD §18–§20; §20 is the production cost chapter)
 ├── 10 HLD — AI governance, risks, roadmap           (HLD §21–§25)
 ├── 11 LLD — Services, packages, interfaces          (LLD §1–§4)
 ├── 12 LLD — API contracts                           (LLD §5)
@@ -84,7 +85,7 @@ CQRS (Customer Query Resolution System) is a **customer-facing autonomous troubl
 
 The architecture rests on one non-negotiable separation (**DESIGN DECISION DD-01**): **Drishti is the internal product** (SRE / Dev / QA / Platform / Security / L1–L3) that holds raw logs and infra signals; **CQRS is a thin, stateless, highly cached, customer-safe layer in front of it** that only ever consumes **sanitised** Drishti output. CQRS never queries raw logs, never stores logs, and never exposes internal terms.
 
-Target outcomes: instant self-resolution for functional issues, first-time-fix improvement for technical issues, fewer avoidable complaints, lower contact-centre load, automatic and accurate CRM/ServiceNow tracking, and **80–95 % lower BigQuery/Cloud Logging cost** than an always-on RCA approach, because RCA runs only on explicit trigger conditions (§12).
+Target outcomes: instant self-resolution for functional issues, first-time-fix improvement for technical issues, fewer avoidable complaints, lower contact-centre load, automatic and accurate CRM/ServiceNow tracking, and a cost envelope that stays flat as logins grow: **80–95 % lower BigQuery/Cloud Logging query cost** than always-on RCA (§12), **Neev AI Models called on a small minority of requests** with hard token caps (§20.4), and **Data Access audit logs off for workload reads** so production logging cannot outgrow the service (§20.6).
 
 ---
 
@@ -239,7 +240,7 @@ The original proposal deck (R-09) showed an in-app post-login AI agent calling E
 | P6 | **Separation of read and write** | Query plane (explain/status) and Command plane (tickets/feedback) are separate APIs, models and scaling groups |
 | P7 | **Human in the loop** | Ticket verification, template approval and kill switches are operated by humans |
 | P8 | **Reuse the estate** | Existing edge chain, auth, GKE/ASM, Pub/Sub → BigQuery telemetry, CRM and ServiceNow are reused; no parallel platforms |
-| P9 | **Cost is a design constraint** | Exclusions, partitioning/clustering, pre-aggregation, sampling/caching, retention tiers, budget alerts are architectural, not after-thoughts |
+| P9 | **Cost is a design constraint** | Neev token budgets, log exclusions, Data Access audit policy, partitioning/clustering, pre-aggregation, sampling/caching, retention tiers and budget kill switches are architectural, not after-thoughts (§20) |
 | P10 | **Everything auditable** | Every decision, sanitisation, message and ticket is logged with correlation ID for internal audit |
 
 ### 6.2 Key design decisions
@@ -256,10 +257,12 @@ The original proposal deck (R-09) showed an in-app post-login AI agent calling E
 | DD-08 | **pgvector on Cloud SQL as Vector DB** (OPTION: Milvus / Weaviate if scale or ANN latency requires) | One managed store for summaries + embeddings; operational simplicity | Separate vector cluster from day 1 |
 | DD-09 | **Functional → no ticket; Technical unknown/severe → CRM case + ServiceNow incident; System-wide outage → ServiceNow critical alert + in-app banner** | Matches support operating model | Ticket everything |
 | DD-10 | **Tickets contain safe customer-friendly summaries plus the correlation ID**; engineers pivot to Drishti using the correlation ID for internal RCA | Keeps CRM/SNOW customer-safe while giving engineers a path to full detail | Copying internal RCA into CRM |
-| DD-11 | **Model Gateway with in-region foundation model (Vertex AI, asia-south1) and versioned prompt registry; outputs validated against templates and a forbidden-term list** | Residency, governance, leak prevention | Direct LLM calls from services |
+| DD-11 | **Model Gateway is the only caller of Neev AI Models (private API, in-region). Prompts are versioned; outputs are validated against templates and a forbidden-term list** | Residency, governance, leak prevention, one place to enforce token budgets | Direct Neev calls from services; a public model endpoint |
 | DD-12 | **Cache sanitised RCA per fingerprint/correlation (TTL) and per-customer resolution results** | Duplicate RCA avoided (F7), latency | No cache |
 | DD-13 | **HITL ticket verification queue for low-confidence or high-impact tickets; auto-create otherwise** | Accuracy and accountability | Fully manual or fully automatic |
 | DD-14 | **Pub/Sub for async work (ticket creation, learning, projections) with transactional outbox** | Reliability at 100k rps, decoupling | Synchronous ticket creation on the hot path |
+| DD-15 | **Neev is not on the default path.** Catalogue, rules, fingerprints and an in-process classifier resolve the request. Neev is a fallback for low-confidence free text and an optional paraphrase, both cacheable, both hard-capped, both able to shed to templates when the daily token budget is exhausted | Token spend must stay a small fraction of CQRS cost at 1.5 crore daily logins. A generative call per request, or a retry loop, does not | A frontier/reasoning model inside the ReAct loop; prompt logging; unbounded output tokens |
+| DD-16 | **Production Data Access audit logs (`DATA_READ`) are disabled for CQRS workload identities.** Admin Activity logs stay on. A narrow human/break-glass data-access sink is the only billed audit of reads | At this volume, `DATA_READ` on Cloud SQL, BigQuery, Secret Manager, KMS or Neev logs every read and can exceed the cost of the read itself. GCP bills each log a sink stores | Enabling project-wide Data Access logs "for compliance" and copying them into BigQuery |
 
 ---
 
@@ -300,7 +303,7 @@ Full acceptance criteria live in the LLD test plan; IDs are used for traceabilit
 | NFR-04 | Statelessness | All CQRS services stateless; state in Redis/PostgreSQL/Pub/Sub |
 | NFR-05 | Security | mTLS internal, token-based gateway, strict PII removal, RBAC, audit logs, secrets in Secret Manager |
 | NFR-06 | Compliance | No raw logs processed by CQRS; all internal details removed; data residency in India regions; DPDP purpose limitation |
-| NFR-07 | Cost | CQRS CPU minimal; Vector DB holds embeddings only; BigQuery cost controlled via Drishti TTL cache, sampling, MAX_BYTES_BILLED, partition/cluster; budget alerts |
+| NFR-07 | Cost | Full inventory in §20. Neev token budget with automatic template fallback; ≤ 5 % of CQRS requests call Neev at the design point; embeddings are batch-only; Data Access `DATA_READ` off for workload service accounts; application success logs sampled; BigQuery jobs carry `maximum_bytes_billed` and a partition filter; budget alerts at 50/80/100 %; load tests never call production Neev |
 | NFR-08 | Observability | OpenTelemetry traces/metrics/logs with correlation ID; SLO dashboards; leak-detection alerts |
 | NFR-09 | DR | RPO ≤ 5 min, RTO ≤ 30 min; active-passive across asia-south1 / asia-south2 |
 | NFR-10 | Auditability | Every decision and message reproducible from audit log for 180 days online (CERT-In), archive per policy |
@@ -451,7 +454,7 @@ flowchart LR
         BQR[("BigQuery raw logs<br/>(Drishti only)")]
         CLG[("Cloud Logging")]
         SM["Secret Manager"]
-        VX["Vertex AI"]
+        VX["Neev AI Models<br/>(private in-region API)"]
     end
     CRM["CRM"]
     SNOW["ServiceNow"]
@@ -530,7 +533,7 @@ Each component lists: purpose, responsibilities, inputs/outputs, key interfaces,
   1. **Error-code mapping** against the MB/NB error catalogue & rulebooks → `FUNCTIONAL | TECHNICAL | UNKNOWN`, module, candidate template.
   2. **Business-rule engine** check (cooling periods, limits, memo/freeze, KYC, daily limit) → functional confirmation.
   3. **Fingerprint lookup** in `fingerprint_summary` / `error_summary` → known/unknown.
-  4. **Shallow ML classifier + NLP** (LLM + rules) for free-text queries and ambiguous codes; output constrained to the taxonomy.
+  4. **In-process classifier** for free-text queries and ambiguous codes, with a Neev Tier S fallback only when confidence is below 0.6 (§10.16). Output is constrained to the taxonomy. The classifier does not see raw logs.
   5. **Context extraction** (error code, txn ID, device info) and **customer profile & history** lookup.
 - **Outputs:** `IntentDecision {issueType, module, known, fingerprint, confidence, candidateTemplateId, extractedContext}`.
 - **Routing:** Functional → immediate resolution; Technical → resolution pipeline; Unknown → resolution pipeline with RCA gate.
@@ -560,7 +563,7 @@ Each component lists: purpose, responsibilities, inputs/outputs, key interfaces,
 | Functional validation | `business_rule_engine` (cooling periods, memos, limits) | `business_rule_engine` |
 | Final action | `propose_crm_ticket`, `propose_snow_ticket`, `propose_customer_resolution` | Same names; outputs go to Ticket Orchestrator / Response Composer |
 
-- **ReAct loop (bounded):** Plan (identify issue type) → Act (rules, pattern search, gate/RCA, health summary) → Observe (evaluate data) → Repeat (max 3 iterations, token and time budgets) → Resolve (customer response or ticket) → Learn (store evidence + embedding for future efficiency).
+- **ReAct loop (bounded):** Plan (identify issue type) → Act (rules, pattern search, gate/RCA, health summary) → Observe (evaluate data) → Repeat (max 3 iterations, wall-clock budget) → Resolve (customer response or ticket) → Learn (store evidence). The loop calls tools. It does not call Neev. Token spend is confined to `model-gateway` (§10.16). Embeddings are refreshed by the batch job, not inside the loop.
 - **State:** none between requests; per-request context in memory; caches in Redis.
 - **Failure behaviour:** any tool timeout → degrade to the best safe response available (template by category) and flag `degraded=true` in audit.
 
@@ -642,6 +645,18 @@ Message catalogue and forbidden terms in Appendix A and B.
 ### 10.15 Projection workers (`cqrs-projection-workers`)
 
 - Build/refresh the T-2 read models in PostgreSQL from BigQuery summary tables (15-minute heartbeat incremental roll-ups) and from Pub/Sub events: `error_summary`, `error_fingerprint`, `module_failure_rollup`, `partner_bank_status`, `service_health_summary`, `correlation_lookup`, `kubernetes_status` (sanitised health flags only).
+- Every job is partition-pruned and capped with `maximum_bytes_billed` (§20.7). Projections do not scan raw log tables.
+
+### 10.16 Model Gateway — Neev AI Models (`model-gateway`)
+
+- **Purpose:** the only component allowed to call **Neev AI Models**. Neev is the bank's approved model platform, reached over a private in-region API (Private Service Connect or an in-VPC endpoint). CQRS does not call a public model endpoint, and no other service holds Neev credentials.
+- **Operations:** `Classify` (Tier S, small model, enum/JSON only), `Paraphrase` (Tier G, only when the paraphrase flag is on), `Embed` (batch, never on the customer request path).
+- **Call ladder (DD-15):** error catalogue → business rules → known fingerprint → in-process classifier → exact prompt cache → semantic cache → Neev. Any step that is confident stops the ladder. The ReAct loop in §10.5 calls tools; it does **not** call Neev on each iteration.
+- **Token contract:** hard input and output caps enforced in the adapter before the HTTP call; `temperature=0`; one candidate; one schema-repair retry then template fallback (a retry is a second billed call). Static system prompt is a Neev cached prefix when the platform supports context caching, so the repeated prefix is billed at the cache-read rate.
+- **What is never sent to Neev:** raw logs, stack traces, the internal RCA, service names, customer PII, account numbers, free-text longer than the cap. The customer utterance is masked first.
+- **What is never stored:** prompt text and completion text. Production Neev request/response logging is **off**. CQRS records model id, prompt version, operation, token counts, cache hit, latency and correlation id as metrics plus a daily aggregate (§20.4).
+- **Shed:** per-request cap, per-customer daily cap, per-channel daily cap, global daily INR budget. At 100 % of budget the gateway stops calling Neev and returns `BUDGET_EXHAUSTED`; callers render the approved template. Alert at 50 % and 80 %.
+- **Load and shadow traffic** use a stub adapter. A production Neev key is not mounted in those environments.
 
 ---
 
@@ -890,6 +905,8 @@ flowchart LR
 | Retention management | Hot 30 days (BigQuery); archive 90+ days (Cloud Storage) |
 | Monitor & alerts | Track logging costs, set budget alerts; `MAX_BYTES_BILLED` guardrail per query |
 | Incremental roll-ups | 15-minute heartbeat; only aggregate significant failures |
+| Data Access audit policy | `DATA_READ` off for CQRS workload identities; one narrow human sink; never copy data-access logs into BigQuery (§20.6) |
+| Neev token ladder | No model call on catalogue / rules / known fingerprint; embeddings batched; prompt logging off (§20.4) |
 
 ### 13.3 Data stores owned by CQRS
 
@@ -1053,7 +1070,7 @@ flowchart LR
 | Leak prevention | Sanitizer schema + forbidden-term list at boundary; second forbidden-term validator at `cqrs-explain` output; DLP scan of ticket payloads; automated leak tests in CI (§21.4) |
 | LLM security | Prompt registry (versioned, reviewed); no raw logs or internal text in prompts; tool outputs are structured, not free text; output schema validation; prompt-injection filters on customer free text; LLM cannot call write tools (DD-06) |
 | Audit | Immutable audit events for every decision, sanitisation, ticket, admin change (who/what/when/why) with correlation ID |
-| Network | Private GKE, NetworkPolicies per namespace, egress gateway allow-list (CRM, SNOW, Vertex AI), no public IPs |
+| Network | Private GKE, NetworkPolicies per namespace, egress gateway allow-list (CRM, SNOW, Neev private API), no public IPs, no Cloud NAT path to Neev |
 | Supply chain | Signed images, SBOM, vulnerability scanning, admission control (Binary Authorization) |
 | Secrets & keys | Rotation ≤ 90 days; KMS-backed; no secrets in config maps |
 
@@ -1076,7 +1093,7 @@ flowchart LR
 |---|---|
 | DPDP Act 2023 / Rules 2025 — purpose limitation, data minimisation, consent, rights | CQRS processes only data required for resolving the customer's own issue; consent captured before CRM case creation where required; retention limits; access logs; data principal requests via existing bank processes |
 | RBI Digital Payment Security Controls | No change to payment auth; CQRS is read-only to payment systems in v1; secure channel integration |
-| RBI IT Governance / Outsourcing | Managed services within GCP India regions; LLM via Vertex AI in-region; vendor controls in bank's register; BCP/DR (§17.4) |
+| RBI IT Governance / Outsourcing | Managed services within GCP India regions; Neev AI Models in-region under the bank's vendor register; BCP/DR (§17.4) |
 | CERT-In Directions | 180-day log retention for CQRS audit/security logs within India; incident reporting via SOC |
 | PCI DSS | No PAN/CVV in CQRS; card module uses tokenised references only |
 | RBI FREE-AI / responsible AI | Explainable decisions (deterministic trace), human oversight (HITL, kill switch), fairness monitoring of outcomes by segment, customer can always reach a human ("Raise a complaint") |
@@ -1122,7 +1139,7 @@ flowchart LR
 | Area | Design |
 |---|---|
 | Tracing | OpenTelemetry; trace ID bound to correlation ID; spans per hop including Drishti safe call (sanitised attributes only) |
-| Metrics | RPS, latency per hop, cache hit ratio, RCA trigger rate by condition (C1–C7), suppression rate (F1–F7), ticket creation rate, dedup rate, sanitizer rejections, forbidden-term blocks, LLM usage/tokens, BigQuery bytes billed (Drishti-side, exported), cost per resolution |
+| Metrics | RPS, latency per hop, cache hit ratio, RCA trigger rate by condition (C1–C7), suppression rate (F1–F7), ticket creation rate, dedup rate, sanitizer rejections, forbidden-term blocks, Neev calls and tokens by operation and tier, Neev cache-hit ratio, Neev budget remaining, BigQuery bytes billed, Cloud Logging GB ingested, Data Access log GB, cost per resolution. No customer id, correlation id or error string as a metric label |
 | SLOs | Availability 99.95 %; P95 budgets (§17.2); leak incidents = 0; ticket accuracy ≥ 95 % |
 | Alerts | SLO burn-rate alerts; sanitizer failure spikes; leak detector hits; CRM/SNOW DLQ growth; budget thresholds; outage detector (failure spike across modules) → propose banner (HITL confirm or auto after threshold) |
 | Dashboards | Customer outcomes; Operations insights (failure trends, recurring issues, partner-bank performance, system-health, proactive alerts); cost; HITL queue |
@@ -1145,7 +1162,7 @@ flowchart TB
         RD1[("Memorystore Redis")]
         BQ1[("BigQuery")]
         PS1["Pub/Sub"]
-        VX1["Vertex AI"]
+        VX1["Neev AI Models"]
     end
     subgraph REG2["GCP region asia-south2 (DR)"]
         GKE2["GKE standby (scaled to minimum)"]
@@ -1173,17 +1190,250 @@ Dev → SIT → UAT (with CRM/SNOW sandboxes and Drishti safe-API stub) → Pre-
 
 ## 20. Cost model and optimisation
 
-| Cost driver | Control (FACT R-01/R-07 + design) |
-|---|---|
-| Cloud Logging (most expensive) | Exclusion filters (health checks, liveness/readiness, debug, repeated warnings, static content, non-essential endpoints); inclusion filters for 4xx/5xx, correlation-ID logs, security/audit, business-critical APIs, transaction failures; Drishti TTL cache; reads/min limiter; sampling instead of full ingestion; queries only on demand |
-| BigQuery | Billing export and cost tables; partitioning by date; clustering by service, error code, correlation ID; `MAX_BYTES_BILLED` guardrail; windowed queries; incremental 15-minute roll-ups; query summaries not raw logs; hot 30 days |
-| Storage | Never put logs in Postgres (TB → PB); Postgres = summaries + RCA outputs + tickets; BQ = raw logs; Vector DB = embeddings only; Cloud Storage archive 90+ days compressed |
-| Compute | CQRS CPU minimal (thin services, cache-first); HPA with sensible minimums; Drishti does heavy lifting |
-| LLM | Template-first; LLM only for free-text/paraphrase; token budgets; prompt caching; small model for classification |
-| Tickets | Dedup and outage collapse avoid ticket storms |
-| Governance | Budget alerts per project/dataset; monthly FinOps review; cost per resolution KPI |
+This section is the production cost baseline for architecture and FinOps approval. Volume is the design constraint: **5.5 crore customers, 1.5 crore daily logins**, 65+ MB/NB services, and a Query-plane ceiling of 100k rps during an outage. Prices move; every control below is a mechanism, and the rupee rates are configuration read from the Neev price card and the GCP billing export, not constants in code.
 
-Expected: 80–95 % lower RCA query cost vs always-on; 50–60 % lower log ingestion; Vector DB sized in GBs.
+### 20.1 What is billed (nothing in this list is optional)
+
+| # | Cost line | Who incurs it | What makes it explode | Control section |
+|---|---|---|---|---|
+| 1 | Neev input tokens | Every `Classify` / `Paraphrase` / `Embed` HTTP call | A model call per CQRS request; large prompts; logs pasted into the prompt; ReAct calling Neev each step | §20.4 |
+| 2 | Neev output tokens | Same calls | Uncapped generation, chain-of-thought, `candidateCount > 1` | §20.4 |
+| 3 | Neev cached-prefix tokens | Repeated system prompt | Paying full input price for a static prefix on every call | §20.4 |
+| 4 | Neev embedding tokens | Knowledge ingestion | Re-embedding unchanged chunks; embedding on the request path | §20.4 |
+| 5 | Neev retries | Gateway and the platform | Schema failure retried without a cap; client retries without an idempotency key | §20.4 |
+| 6 | Neev request/response logs | Neev platform and Cloud Logging | Prompt logging left on in production (also a PII defect) | §20.4, §20.6 |
+| 7 | Cloud Logging ingestion | Application, Envoy, GKE, LB | One line per hop per success; health checks; debug; bodies | §20.5 |
+| 8 | Duplicate log sinks | Each bucket that stores a copy | `_Default` plus a BigQuery sink plus a GCS sink of the same stream | §20.5 |
+| 9 | Log retention and Log Analytics | Buckets upgraded or kept 30 days | High-volume buckets on Log Analytics | §20.5 |
+| 10 | Data Access audit logs | `DATA_READ`, `DATA_WRITE`, `ADMIN_READ` | Project-wide Data Access enabled; Cloud SQL/BigQuery/KMS/Secret Manager/Neev reads logged | §20.6 |
+| 11 | BigQuery on-demand bytes | Drishti RCA and CQRS projections | `SELECT *`, missing partition filter, scanning raw logs for a customer answer | §20.7 |
+| 12 | BigQuery slot reservations | Drishti, if purchased | A reservation sized for peak and left idle; CQRS must not buy a second one | §20.7 |
+| 13 | Pub/Sub delivery | Each subscription delivery | Fat payloads, extra subscriptions, long retention, DLQ loops | §20.8 |
+| 14 | Memorystore | GB-hour | Caching prompts or raw RCA | §20.8 |
+| 15 | Cloud SQL | vCPU, RAM, storage, HA, PITR, backups | Storing logs; unbounded JSON growth | §20.8 |
+| 16 | GKE | vCPU, RAM, Istio sidecar, system logs | Oversized requests; HPA min set to the max; system logs at full verbosity | §20.8 |
+| 17 | Network | PSC, NAT, egress | Reaching Neev through Cloud NAT or the public internet | §20.8 |
+| 18 | Traces and custom metrics | Cloud Trace, Cloud Monitoring | 100 % tracing; customer id as a metric label | §20.5 |
+| 19 | CRM / ServiceNow | Per case / per incident, plus API | Ticket per functional error; ticket storm in an outage | §20.8 |
+| 20 | Customer notification | SMS is a direct rupee cost | SMS on every ticket update | §20.8 |
+| 21 | DR idle capacity | asia-south2 | A full-size standby calling Neev | §20.8 |
+| 22 | Non-prod and load tests | Neev and log ingestion | k6 or shadow traffic pointed at production Neev | §20.9 |
+| 23 | Billing-export queries | The FinOps dataset itself | Unfiltered scans of the export | §20.10 |
+
+### 20.2 Volume model (design point)
+
+| Quantity | Figure | Basis |
+|---|---|---|
+| Daily logins | 1.5 crore | Given scale baseline |
+| CQRS requests / day | 7.5 lakh design point (range 3–8 lakh) | **ASSUMPTION:** 5 % of logins produce a failure event or an Ask CQR tap. Validate in Phase 0 from channel telemetry. The other 95 % of logins never enter CQRS |
+| Outage peak | Banner path, up to the 100k rps gateway ceiling | Banner and known-fingerprint answers. **Zero Neev calls, zero new ServiceNow incidents** |
+| Neev calls / day | ≤ 5 % of CQRS requests (≤ ~40,000 at the design point) | **Target (DD-15).** Catalogue, rules, fingerprint and the in-process classifier absorb the rest |
+| Tokens per Neev classify | ≤ 256 input, ≤ 32 output | Adapter cap, Tier S |
+| Tokens per paraphrase | Cached prefix + ≤ 200 dynamic input, ≤ 120 output | Adapter cap, Tier G, flag off by default |
+| Embedding calls on the request path | 0 | Batch on KB publish only |
+
+Identity used by the budget service (rates come from the Neev price card):
+
+```
+daily_inr =
+    classify_calls     * (in_tokens * rate_in_S + out_tokens * rate_out_S) * (1 - exact_cache_hit)
+  + paraphrase_calls   * (prefix_tokens * rate_cache + suffix_tokens * rate_in_G + out_tokens * rate_out_G) * (1 - semantic_cache_hit)
+  + embed_tokens_batch * rate_embed
+```
+
+A worked anti-pattern, so the cap is not abstract: 7.5 lakh requests × a 2,000-token prompt × a generative output of 300 tokens, with one retry, is on the order of **2–3 billion tokens/day**. The ladder in §20.4 exists to keep the realised figure at a few tens of millions of tokens/day or below, almost all of them Tier S or cache hits.
+
+### 20.3 Where cost is avoided before any platform call
+
+```mermaid
+flowchart LR
+    A["CQRS request"] --> B{"Catalogue, rules or known fingerprint?"}
+    B -->|yes| Z["Approved template · 0 Neev tokens · no log query"]
+    B -->|no| C{"In-process classifier confident?"}
+    C -->|yes| Z
+    C -->|no| D{"Exact or semantic cache?"}
+    D -->|hit| Z2["Cached decision · 0 Neev tokens"]
+    D -->|miss| E{"Channel token budget remaining?"}
+    E -->|no| Z
+    E -->|yes| F["Neev Tier S classify · cap 256 in / 32 out"]
+    F --> G{"Paraphrase flag and cache miss?"}
+    G -->|no| H["Customer template"]
+    G -->|yes| I["Neev Tier G · cached prefix · cap 120 out"]
+```
+
+RCA cost is avoided separately by C1–C7 / F1–F7 (§12): functional errors and known fingerprints never start a BigQuery or Cloud Logging query.
+
+### 20.4 Neev AI Models — API token cost
+
+**DESIGN DECISION DD-11 / DD-15.** `model-gateway` is the only client. It calls three Neev model ids, and no others, on the customer path:
+
+| Tier | Neev model class | Used for | Not used for | Caps |
+|---|---|---|---|---|
+| S | Small classification model (SLM) | Free-text intent when the in-process classifier is below 0.6, or the catalogue returns `UNKNOWN` and free text is present | Customer answers, RCA, ticket text | 256 input tokens, 32 output tokens, JSON schema of the taxonomy enum |
+| G | Generative model, smallest approved id | Optional paraphrase of an **already approved** template | Deciding category, financial truth, ticket creation | Cached system prefix + ≤ 200 dynamic tokens, 120 output tokens |
+| E | Embedding model, 768-d | KB and safe-pattern chunks whose content hash is not already stored | Any customer request | Batch, nightly or on publish; chunks skipped when `sha256(text)` matches |
+
+Rejected for the customer path: reasoning models, long-context models, multi-candidate generation, and any model that returns chain-of-thought. Those price output tokens far above Tier S and add latency past the 1.2 s gateway budget.
+
+**Controls on every call**
+
+| Control | Rule |
+|---|---|
+| Deterministic first | Catalogue, rules, fingerprint, in-process n-gram classifier. Neev is the fallback, not the classifier of record |
+| ReAct does not call Neev | The loop (max 3 steps) invokes tools. It does not send a prompt per step |
+| Exact cache | Key `sha256(model_id \| prompt_version \| canonical_input)`. Redis TTL 24 h for classify, 7 d for paraphrase. A hit returns the previous structured output and records zero tokens |
+| Semantic cache | Paraphrase only: if cosine similarity of the template-plus-vars embedding to a cached entry ≥ 0.97, reuse the cached sentence. The embedding used for this lookup is the stored chunk vector, not a fresh Neev call |
+| Context cache | The approved system prompt is registered as a Neev cached prefix. Billed at the cache-read rate. The dynamic suffix is the masked utterance only |
+| Truncate before send | The adapter counts tokens with the Neev tokenizer (or the model family's tokenizer) and truncates. It does not send and hope the platform truncates — platforms still bill received input |
+| Output cap | `maxOutputTokens` set on the request. `temperature=0`. `candidateCount=1`. Stop sequences on the JSON closer |
+| One repair | If schema validation fails, one repair call with a shorter instruction, counted against the same budget. Second failure → template, no further call |
+| No double billing on retry | Client timeout does not retry a Neev call (the platform may have billed the first). Idempotency key is the resolution id + operation, retained 10 minutes, so a duplicate delivery of the same resolution cannot call Neev again |
+| PII gate | Unmasked mobile, account, PAN, card or email → the call is refused locally. A refused call costs zero tokens |
+| Prompt logging off | Neev server-side request/response logging disabled in production. Vertex-style predict-request logging, if Neev sits on Vertex under the bank's tenancy, is disabled. CQRS does not write prompt or completion into Cloud Logging, Postgres or Pub/Sub |
+| Bulkhead | A process-wide concurrency limit and a token-per-second smoother. A traffic spike spends the budget over the day; it cannot spend it in five minutes |
+| Per-customer cap | Default 20 Neev calls / customer / day (hashed customer id). Protects against scripted clients that pass the edge rate limit slowly |
+| Shed | At 100 % of the channel daily INR budget, `Classify` and `Paraphrase` return `BUDGET_EXHAUSTED`. The customer still receives the approved template. Embeddings pause independently when their own budget is exhausted |
+| Labels | Every call: `app=cqrs`, `env`, `op`, `tier`, `channel`, `module`, `prompt_version`. Used to reconcile the Neev usage export |
+| Reconciliation | Daily job: Neev usage export vs CQRS counters. Drift above 5 % pages FinOps (uncaptured retries, a second client, logging left on) |
+| Non-prod | Dev, SIT, UAT, pre-prod and k6 use the stub adapter. Shadow traffic does not call Neev and does not create tickets |
+
+**What "token" includes, so the budget is not gamed.** Input tokens include the system prefix (unless served from the context cache, in which case they are counted at the cache rate), the schema instruction, and the user content. Output tokens include any hidden reasoning the model emits — which is why reasoning models are not approved. Cached-prefix tokens are a separate line on the Neev invoice and are still inside `daily_inr`. Embedding tokens are counted even though they are off the request path. A failed call that the platform accepted is still usage; the gateway records it.
+
+### 20.5 Application logging, traces and metrics
+
+Cloud Logging bills bytes **stored**. A log excluded from every sink is not stored and is not billed. A log accepted by two buckets is billed twice. Emitting the line also costs CPU, so production turns the line off at the process, and exclusions are the second line of defence.
+
+| Stream | Production rule | Retention |
+|---|---|---|
+| Health, liveness, readiness, startup probes | Not emitted; exclusion filter on the pod name and URL path as backstop | — |
+| CQRS application logs | One INFO summary per request at the gateway (no body, no headers, no prompt). Downstream services log WARN and ERROR only. DEBUG is not compiled on in prod | 7 days, standard bucket, not Log Analytics |
+| Success body, SQL text, Neev prompt, Neev completion | Never emitted. CI lint rejects `slog` fields named `prompt`, `completion`, `body`, `authorization` | — |
+| Envoy / Istio access logs | 100 % of status ≥ 400; 1 % of 2xx. Filter at the mesh, not after ingestion | 7 days |
+| GLB / Cloud Armor | Sample 1 % of allowed requests; 100 % of denied | 7 days |
+| GKE system, kubelet, serial port | System-only components; serial-port logging off; no audit of every probe | Default, excluded where noisy |
+| VPC flow logs | Disabled on the CQRS data subnet. Enabled, sampled at 0.1, on the egress subnet only, for forensics | 7 days |
+| Cloud Trace | Parent-based 1 %, plus 100 % of errors and of requests where RCA ran. Tail-sampling at the collector drops the rest before export | 7 days |
+| Custom metrics | Bounded labels only: `plane`, `module`, `status`, `op`, `tier`, `cache`. Customer id, correlation id, template free text and error strings are forbidden as labels (cardinality is a Monitoring bill) | 6 weeks (GCP default for custom metrics; no high-cardinality series) |
+| Log-based metrics | Not used on high-volume streams. Rates come from Prometheus | — |
+| Uptime checks | Few regional checks against `/ready`. Not one check per pod | — |
+
+Drishti keeps the raw application logs of the 65+ services. CQRS does not add a second copy. Drishti's own exclusion and sampling policy (health checks, debug, static content, repeated warnings) remains the 40–60 % ingestion reduction in §13.2.
+
+### 20.6 Data Access audit logs (production)
+
+GCP Cloud Audit Logs have three classes:
+
+| Class | Default | Billed? | CQRS production policy |
+|---|---|---|---|
+| Admin Activity | Always on | No | Keep. IAM, resource create/delete, setIamPolicy. Sink to a locked bucket, 400 days |
+| System Event | Always on | No | Keep |
+| Data Access (`DATA_READ`, `DATA_WRITE`, `ADMIN_READ`) | **Off** | **Yes, per sink that stores them** | Off for every CQRS workload service account. This is the control that matters at 1.5 crore logins |
+
+**Why this is the production risk.** A `DATA_READ` entry is written for the read itself. Turned on for Cloud SQL, each CQRS `SELECT` becomes an audit event of a few kilobytes. At a few hundred queries per second that is tens of GB per day for one service, and across Cloud SQL, BigQuery jobs, Secret Manager accesses, KMS decrypts and Neev predict calls it overtakes the service bill. Copying those events into BigQuery then bills the bytes again on every FinOps query. Admin Activity already records who changed IAM and who created resources; it does not require `DATA_READ`.
+
+| GCP service | `DATA_READ` | `DATA_WRITE` | Note |
+|---|---|---|---|
+| Cloud SQL | Off | Off for application DML | Schema and IAM changes are Admin Activity |
+| BigQuery | Off for the projection workload SA | On for human principals only | Job history lives in `INFORMATION_SCHEMA.JOBS*`, which is the cost source. Do not also enable data-access logs for the same jobs |
+| Secret Manager | Off for the accessor SA | Admin Activity covers secret versions | Secrets are mounted once via CSI and cached; pods must not call `AccessSecretVersion` per request |
+| Cloud KMS | Off for the CMEK workload | Admin Activity covers key admin | Envelope-encrypted fields are not decrypted through an online KMS call per row on the hot path |
+| Cloud Storage | Off for object reads | On for object delete | Template artefacts and audit archives |
+| Pub/Sub | Off | Off | Volume |
+| Neev / Vertex predict | Off | Off | A predict data-access log can contain the prompt. Token counts come from the API response metadata |
+| IAM `ADMIN_READ` | Off for workloads | — | Human `getIamPolicy` may be logged; it is low volume |
+
+**Sink design.** One copy of each kept event.
+
+```mermaid
+flowchart LR
+    SRC["App · Envoy · GKE · GCP audit"] --> R["Logging router"]
+    R --> DROP["Excluded: health, debug, workload DATA_READ, prompt bodies"]
+    R --> APP["cqrs-app bucket · 7 days"]
+    R --> ADM["cqrs-admin-activity bucket · 400 days · locked"]
+    R --> NAR["cqrs-human-access bucket · human and break-glass only · 30 days then GCS Coldline"]
+    DROP --> NB["Not stored · not billed"]
+```
+
+The `_Default` bucket excludes `logName:"cloudaudit.googleapis.com/data_access"` for principals matching `cqrs-*` workload service accounts, and excludes health and debug. The human-access bucket is an inclusion sink, not a second copy of application logs. It is exported to GCS for retention; it is not streamed into BigQuery.
+
+**Break-glass.** A named group can enable `DATA_READ` for a single service for a maximum of 4 hours, with a ticket id stored in the exemption change. A budget alert at a few GB/day of data-access ingestion pages FinOps and Security and re-applies the exclusion if the window lapses.
+
+**Drishti projects.** The same policy is a requirement on any project whose logs CQRS indirectly causes (RCA queries). Drishti may log BigQuery job metadata; it must not enable project-wide `DATA_READ` to investigate a customer error. CQRS already refuses to query raw logs (§DD-03), which is what keeps that volume off the customer path.
+
+### 20.7 BigQuery and Cloud Logging query cost
+
+Unchanged mechanisms, restated because they are part of the same bill:
+
+| Mechanism | Rule |
+|---|---|
+| On-demand RCA only | C1–C7 and not F1–F7. Functional and known-fingerprint requests perform no log query |
+| Summaries, not raw logs | CQRS projections read `cqrs_summary` output tables. Raw transaction and interface logs stay in Drishti |
+| Partition and cluster | Partition by day, cluster by module / error code / correlation id / fingerprint. `require_partition_filter=true` |
+| Partition expiry | Hot 30 days in BigQuery. Archive 90+ days as compressed objects in GCS. Expired partitions are dropped, not kept "just in case" |
+| Byte cap | `maximum_bytes_billed` on every job. Dry-run first; the job is not submitted when the estimate exceeds the cap |
+| No `SELECT *` | Projection SQL lists columns. CI check on the SQL directory |
+| Incremental | 15-minute watermark. A rerun reprocesses the open window only |
+| Slots | CQRS stays on on-demand with byte caps. A slot reservation, if the bank buys one, is owned by Drishti for raw-log workloads and is not duplicated for CQRS |
+| Cache | Drishti TTL cache and a reads-per-minute limiter in front of any raw query. CQRS caches the Safe RCA object |
+| Ad hoc queries | Analyst access uses a separate, small-quota project with its own `maximum_bytes_billed`. Production service accounts cannot run console queries |
+
+Expected effect, as in the resolution-flow poster: exclusion filters 40–60 % less ingestion; partitioning and clustering 80–95 % less query bytes than an unpartitioned full scan; on-demand RCA removes the majority of queries entirely.
+
+### 20.8 Platform, tickets, network, DR
+
+| Line | Control |
+|---|---|
+| Pub/Sub | Payload cap 8 KB (ids and safe enums, never an RCA document). Message retention 1 day. One subscription per consumer. Filter on the subscription so a consumer is not delivered messages it discards. DLQ max-delivery-attempts 5; a DLQ older than 1 day alerts rather than retries forever |
+| Redis | Values are small JSON (safe response, rate bucket, fingerprint window). Prompts and raw logs are not cached. `volatile-ttl` eviction. Memory sized to the working set plus 30 % headroom, reviewed when hit ratio or eviction rate moves |
+| Cloud SQL | HA regional, not multi-region. PITR window and backup retention set to the compliance figure, not the product maximum. pgvector holds 768-d embeddings of sanitised chunks only; HNSW build runs off-peak. Rows store tokenised customer ids |
+| GKE | Requests and limits set from the load test, not from defaults. Istio sidecar CPU/memory requested explicitly. Minimum replicas are the HA floor; maximum is the tested ceiling. Spot VMs allowed for learning and projections, not for gateway, intake or resolution. Committed-use discount covers the minimum replica floor only |
+| GKE logs | Covered in §20.5. Node-pool serial logs off |
+| Neev network | Private Service Connect or in-VPC endpoint. No Cloud NAT, no public IP. NAT is both a rupee cost and an egress path the allow-list forbids |
+| CRM | Functional errors do not create cases. Dedup window per customer + fingerprint. During a banner, new ServiceNow incidents are not opened; the customer case links to the parent incident |
+| Notification | v1 status is in-app poll plus the existing push channel. No SMS on routine ticket updates. Push is collapsed per customer per incident |
+| DR | asia-south2 runs at minimum replicas. It does not receive customer traffic and does not call Neev until failover. Neev's own DR endpoint is the bank platform's responsibility and is not pre-warmed by CQRS synthetic paid calls |
+| CMEK | Enabled on Cloud SQL, BigQuery, GCS, Pub/Sub. Key operations are not per-row online decrypts on the hot path |
+| Environments | Dev/SIT/UAT do not ingest production logs and do not hold a production Neev key |
+
+### 20.9 Load, shadow and test traffic
+
+A 100k rps pre-prod test against production Neev would dominate the monthly token bill in minutes, and shadow traffic that creates tickets would dominate CRM cost.
+
+| Activity | Neev | Tickets | Logs | BigQuery |
+|---|---|---|---|---|
+| Unit / contract tests | Stub | Stub | None | Emulator |
+| k6 load test | Stub, asserted by the test (zero outbound calls) | Stub | Local collector | Not used |
+| Pre-prod shadow | Stub | Not created | Sampled, separate project | Not used |
+| Eval harness | Recorded Neev responses, or a non-prod Neev project with its own small budget | None | Non-prod | None |
+| Production canary | Real Neev, inside the canary's share of the daily budget | Real, deduped | Production policy | Production policy |
+
+### 20.10 Budgets, kill switches, FinOps
+
+| Control | Setting |
+|---|---|
+| GCP budgets | Per project, alerting at 50 / 80 / 100 % of the monthly envelope, routed to FinOps and the CQRS on-call |
+| Neev budget | Daily INR per channel (MB, NB) and a global ceiling. Automatic shed at 100 % (§20.4). The ceiling is a Phase-exit criterion, not a dashboard after go-live |
+| Data-access budget | Alert when data-access ingestion exceeds the low GB/day ceiling; emergency exclusion is re-applied |
+| BigQuery budget | Alert on daily bytes billed by jobs labelled `cqrs=projection` and, from Drishti, jobs labelled `cqrs=rca` |
+| Logging budget | Alert on GB ingested per bucket |
+| Unit-cost KPIs | INR per resolution; Neev INR per resolution; % of requests that called Neev; cache-hit ratio; data-access GB/day; BQ GiB per RCA; log GB per million requests |
+| Labels | `cost-center=cqrs`, `env`, `service`, `channel` on GCP resources and on Neev calls, so MB and NB can be shown back separately |
+| Billing export | Partitioned BigQuery dataset, queried with a partition filter and `maximum_bytes_billed`. The export is not scanned with `SELECT *` |
+| Review | Weekly unit-cost review in Phase 1; monthly FinOps review thereafter. A prompt-version change that increases tokens/call by more than 15 % fails the release gate |
+| Kill switches | `llm` (stop all Neev), `rca` (stop Safe API calls), `tickets`, per module, and global. Budget exhaustion engages the `llm` shed without waiting for a human |
+
+### 20.11 Expected outcome
+
+| Lever | Expected effect against the uncontrolled design |
+|---|---|
+| RCA gate | 80–95 % fewer BigQuery / Cloud Logging queries |
+| Log exclusions plus not emitting success hops | 40–60 % less ingestion on the streams Drishti already filters; CQRS's own application volume is one summary line per request, not one line per hop |
+| Data Access policy | Workload `DATA_READ` contribution ≈ 0 billed GB |
+| Neev ladder, caps, caches, Tier S | Neev called on a small minority of an already small fraction of logins; no prompt storage; automatic shed |
+| Ticket dedup and banner collapse | No functional-error cases; one parent incident per outage |
+| Summary tables and 30-day hot retention | CQRS queries kilobytes to megabytes, not terabytes |
+
+Vector storage stays in the gigabyte range (embeddings of sanitised chunks only). Postgres stores summaries, tickets and audit metadata, not logs.
 
 ---
 
@@ -1200,7 +1450,7 @@ Expected: 80–95 % lower RCA query cost vs always-on; 50–60 % lower log inges
 
 ### 21.2 Model and prompt governance
 
-Model Gateway (provider abstraction, in-region), prompt registry with versioning and approval, evaluation gates before release (accuracy on golden dataset, leak rate 0, refusal behaviour, latency), model cards and AI inventory entry, periodic red-teaming (prompt injection via error messages and free text).
+Model Gateway is the only path to Neev AI Models (§10.16, §20.4). Prompt registry with versioning and approval. Evaluation gates before release: accuracy on the golden dataset, leak rate 0, refusal behaviour, latency, and tokens-per-call within 15 % of the approved baseline. Model cards and AI inventory entry. Periodic red-teaming (prompt injection via error messages and free text). A prompt that raises average tokens per call by more than 15 % fails the gate even when quality improves.
 
 ### 21.3 HITL
 
@@ -1235,7 +1485,7 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 
 ## 23. Assumptions, dependencies and open questions
 
-**Assumptions (to validate in Phase 0):** 100k rps peak sizing; correlation ID propagated end-to-end across 65+ services; Drishti can expose a Safe API with ≤ 2.5 s P95 for trigger-gated calls; CRM and ServiceNow APIs support idempotent creation and status webhooks; business-rule services expose read APIs; Vertex AI available in asia-south1 with required models.
+**Assumptions (to validate in Phase 0):** 100k rps peak sizing; correlation ID propagated end-to-end across 65+ services; Drishti can expose a Safe API with ≤ 2.5 s P95 for trigger-gated calls; CRM and ServiceNow APIs support idempotent creation and status webhooks; business-rule services expose read APIs; Neev AI Models is reachable on a private in-region endpoint with Tier S, Tier G and an embedding model, context-cache pricing, and server-side request logging that can be switched off; the share of logins that become a CQRS request is inside the 2–5 % band used in §20.2.
 
 **Dependencies:** Drishti team (Safe API, fingerprints, summary tables); MB/NB app teams (SDK integration, failure-event hooks, consent UI); CRM & ServiceNow owners (adapters, categories, assignment groups); Security (reviews, DLP rules); Compliance/DPO (retention, consent); FinOps (budgets).
 
@@ -1247,9 +1497,9 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| 0 — Foundation | Correlation-ID audit; error catalogue & safe-message catalogue v1; Safe API contract + stub; summary tables; gateway, intake, intent, explain (templates only); SDK in MB for UPI; HITL console skeleton | Leak tests green; P95 budgets met in pre-prod; catalogue approved |
+| 0 — Foundation | Correlation-ID audit; error catalogue & safe-message catalogue v1; Safe API contract + stub; summary tables; gateway, intake, intent, explain (templates only); SDK in MB for UPI; HITL console skeleton; Neev stub; Data Access exemptions; log-sink exclusions; token-budget service | Leak tests green; P95 budgets met in pre-prod; catalogue approved; load test shows zero calls to production Neev; data-access ingestion within the ceiling |
 | 1 — Functional + known technical | Business-rules client; fingerprint lookups; known-technical guidance; banner; feedback; NB SDK | ≥ 70 % functional self-resolution in pilot cohort; 0 leaks |
-| 2 — Sanitised RCA + ticketing | RCA gate; Drishti Safe API live; CRM + SNOW orchestration with HITL; async path; dedup | Ticket accuracy ≥ 95 %; RCA cost within budget |
+| 2 — Sanitised RCA + ticketing | RCA gate; Drishti Safe API live; CRM + SNOW orchestration with HITL; async path; dedup | Ticket accuracy ≥ 95 %; RCA bytes billed and Neev INR inside the daily ceilings |
 | 3 — Learning + scale-out | Learning service; pattern promotion; multilingual; all modules; DR drill; Operations insights | SLOs met at full traffic; DR RTO/RPO proven |
 | Roadmap | NLI journey; Variant 2 (Admin Portal persona); corrective actions via Action Registry; more channels | — |
 
@@ -1271,7 +1521,7 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 | FR-17 | templates/localisation | 10.9 |
 | NFR-01–NFR-04 | stateless services, Redis, HPA, async | 17 |
 | NFR-05, NFR-06 | security zones, sanitizer, residency | 15, 16 |
-| NFR-07 | cost controls | 13.2, 20 |
+| NFR-07 | cost controls, Neev token ladder, Data Access policy | 10.16, 13.2, 20 |
 | NFR-08 | observability | 18 |
 | NFR-09 | DR topology | 17.4, 19 |
 | NFR-10, NFR-11 | audit, decision trace | 15.2, 21 |

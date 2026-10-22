@@ -148,10 +148,12 @@ flowchart LR
         X4["On-demand RCA<br/>Only for technical / unknown errors"]
         X5["Retention & Archival<br/>Hot: 30 days — Archive: 90+ days"]
         X6["Sampling & Caching<br/>Avoid repeated queries"]
+        X7["Neev AI token ladder<br/>Deterministic first · Tier S · cache · daily budget"]
+        X8["Data Access audit logs<br/>Workload DATA_READ off · one human sink"]
     end
 
     classDef cost fill:#eaf2fb,stroke:#1a4e8a,color:#0b2545
-    class X1,X2,X3,X4,X5,X6 cost
+    class X1,X2,X3,X4,X5,X6,X7,X8 cost
 ```
 
 ## Stage summary
@@ -168,3 +170,13 @@ flowchart LR
 | 8 | Supporting Data Sources | BigQuery, Cloud Logging, Kubernetes (GKE), Knowledge Base & Runbooks with optimized access patterns | Low-cost evidence for stages 3–5 |
 | 9 | Ticketing Systems | CRM (customer management) and ServiceNow (IT service management), kept in sync | Ticket / incident created for unknown or technical issues |
 | 10 | Customer-Safe Output | Clear explanation, next steps / retry guidance, ticket reference, estimated resolution time | Better customer experience |
+
+## Production cost controls (Neev, logs, data-access audit)
+
+The poster strategies above cover log ingestion and query bytes. At 1.5 crore daily logins two further lines dominate if they are left open, and both are specified in HLD §20 and LLD §4.15 / §10.7:
+
+| Line | Control |
+|---|---|
+| Neev AI Models API (input, output, cached-prefix and embedding tokens) | Catalogue, rules, fingerprint and an in-process classifier run first. Neev is a fallback: Tier S classify capped at 256/32 tokens, optional Tier G paraphrase behind a flag, embeddings in batch only. Exact and semantic caches. Daily INR budget sheds to templates. Prompt and completion text are not logged. Load tests use a stub |
+| Application logging | One gateway summary line per request; downstream WARN/ERROR only; health checks excluded; Envoy 2xx sampled at 1 % |
+| Cloud Audit Data Access logs | `DATA_READ` disabled for CQRS workload service accounts (Cloud SQL, BigQuery, Secret Manager, KMS, Neev). Admin Activity stays on. One human/break-glass sink, not a copy in BigQuery |

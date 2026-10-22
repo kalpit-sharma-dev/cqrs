@@ -4,13 +4,13 @@
 | Field | Value |
 |---|---|
 | Document | CQRS Low-Level Design (LLD) — Go implementation |
-| Version | 1.0 |
+| Version | 1.1 |
 | Status | Draft for engineering review |
 | Date | 22 October 2026 |
 | Classification | Internal |
-| Parent | `CQRS-HLD.md` v1.0 (all design decisions DD-00…DD-14 apply) |
+| Parent | `CQRS-HLD.md` v1.1 (design decisions DD-01…DD-16 apply; §20 is the cost baseline this LLD implements) |
 | Implementation language | Go 1.23+ for all CQRS services (HLD DD-07); Python permitted for offline evaluation and embedding batch jobs; TypeScript for the MB/NB SDK |
-| Platform | GKE + ASM/Istio, Cloud SQL PostgreSQL 16 + pgvector, Memorystore Redis 7, Pub/Sub, BigQuery, Vertex AI, Secret Manager, Cloud SQL Auth Proxy / Workload Identity |
+| Platform | GKE + ASM/Istio, Cloud SQL PostgreSQL 16 + pgvector, Memorystore Redis 7, Pub/Sub, BigQuery, **Neev AI Models** (private in-region API), Secret Manager, Cloud SQL Auth Proxy / Workload Identity |
 
 > Confluence mapping: HLD §0.3. Each `##` heading below is intended to be one child page under "LLD".
 
@@ -32,7 +32,7 @@ Detailed design for every CQRS service in HLD §9.2, the Drishti Safe API contra
 | Errors | RFC 9457 problem details `{type, title, status, detail, instance, code, correlationId}`; codes in §5.6 |
 | Idempotency | `Idempotency-Key` header mandatory on all Command-plane POSTs; stored 24 h |
 | Headers | `X-Correlation-Id` (mandatory), `X-Channel` (`MB`/`NB`), `X-App-Version`, `X-Device-Id` (hashed), `Authorization: Bearer <channel JWT>`, `Accept-Language` |
-| Logging | Structured JSON; never log request bodies; PII masked; every log line carries `correlationId`, `resolutionId`, `service`, `version` |
+| Logging | Structured JSON; never log request bodies, prompts or completions; PII masked; INFO is one summary line per request at the gateway, WARN/ERROR elsewhere; every line carries `correlationId`, `resolutionId`, `service`, `version` |
 | Naming | Services `cqrs-<name>`; Go modules `github.com/<org>/cqrs`; packages lower-case; Pub/Sub topics `cqrs.<domain>.<event>.v<n>` |
 | Config | 12-factor env vars + ConfigMaps; secrets only from Secret Manager; feature flags from `cqrs-admin` (cached) |
 | Code quality | `golangci-lint`, `go vet`, `staticcheck`; ≥ 80 % unit coverage on domain packages; contract tests for all adapters |
@@ -55,7 +55,7 @@ Detailed design for every CQRS service in HLD §9.2, the Drishti Safe API contra
 | `cqrs-learning` | C | Feedback, fingerprint statistics, pattern promotion, dataset export | Pub/Sub | 2 / 10 | async | CQRS AI |
 | `cqrs-projection-workers` | C | BigQuery → PostgreSQL summary projections; event projections | Pub/Sub + cron | 2 / 10 | 15-min heartbeat | CQRS data |
 | `cqrs-admin` | C | Catalogue/templates/rules/flags/kill switch/HITL/dashboards API | HTTPS (internal) | 2 / 6 | — | CQRS platform |
-| `model-gateway` | Q | Provider abstraction (Vertex AI), prompt registry, token budgets, output schema enforcement | gRPC | 3 / 40 | 1.2 s | AI platform |
+| `model-gateway` | Q | Sole client of Neev AI Models: tiered calls, token caps, caches, daily budget shed | gRPC | 3 / 40 | 1.2 s | AI platform |
 | `drishti-safe-api` | — | Safe Abstraction Layer (sanitizer) in Drishti namespace | HTTPS/gRPC | 3 / 40 | 2.5 s | Drishti + CQRS (joint) |
 
 ---
@@ -175,7 +175,7 @@ type IntentDecision struct {
 }
 ```
 
-**Algorithm (§10.1):** catalogue → rules → fingerprint → classifier, deterministic-first; classifier used only when catalogue returns `UNKNOWN` or when free text is present. Classifier = small in-process model (logistic regression / fastText-style over token n-grams, trained offline) with LLM fallback via `model-gateway` constrained to enum output; confidence < 0.6 → `UNKNOWN`.
+**Algorithm (§10.1):** catalogue → rules → fingerprint → in-process classifier, deterministic-first. The in-process classifier runs only when the catalogue returns `UNKNOWN` or free text is present. It is a logistic regression / fastText-style model over token n-grams, trained offline, loaded into the process — **zero Neev tokens**. Neev (via `model-gateway`, Tier S) is called only when that classifier's confidence is below 0.6 and the exact-cache misses. Confidence still below 0.6 after Neev, or `BUDGET_EXHAUSTED`, yields `UNKNOWN` and the approved template. The ReAct loop does not call Neev.
 
 **Caches:** error catalogue in memory (reload on `cqrs.catalog.changed`); fingerprint summary via Redis read-through to PostgreSQL `fingerprint_summary`.
 
@@ -308,7 +308,7 @@ Implemented in the Drishti namespace; CQRS owns the contract tests and the forbi
 
 ### 4.11 `cqrs-knowledge`
 
-- Embedding model via `model-gateway` (text-embedding, 768-d; provider-swappable).
+- Embedding model via `model-gateway` `Embed` (Neev Tier E, 768-d), **batch only**, on KB publish or the nightly job. A chunk whose `content_sha256` is already stored is not sent. The customer request path never calls `Embed`.
 - Tables: `kb_chunk` (sanitised runbook/KB chunks), `safe_pattern` (safe reasons, functional patterns, mappings, retry rules, advice patterns), each with `embedding vector(768)`; HNSW index (`m=16, ef_construction=200`), cosine distance.
 - APIs: `SearchSimilarErrors(fingerprintText, module, k)`, `SearchRunbooks(query, module, k)`, `SearchSafePatterns(context, k)`; all results carry `safety=SANITISED` flag and source version; non-sanitised rows cannot exist (CHECK constraint on `sanitized_by_version IS NOT NULL`).
 - Ingestion: batch job pulls **sanitised** chunks from Drishti (through the Safe API export endpoint), never raw runbooks.
@@ -330,10 +330,53 @@ Implemented in the Drishti namespace; CQRS owns the contract tests and the forbi
 - Internal HTTPS API behind SSO + RBAC (`viewer`, `operator`, `approver`, `admin`), audit on every mutation.
 - Resources: `error_catalog`, `safe_message_template`, `forbidden_term`, `rule_snapshot` (read), `feature_flag`, `kill_switch`, `banner`, `hitl_queue`, `pattern_promotion`, dashboards queries.
 
-### 4.15 `model-gateway`
+### 4.15 `model-gateway` (Neev AI Models)
 
-- gRPC: `Classify(prompt, schema)`, `Paraphrase(templateId, vars, constraints)`, `Embed(texts)`.
-- Prompt registry (PostgreSQL `prompt` table, versioned, approved flag); provider adapters (Vertex AI Gemini / text-embedding); per-call budgets (max input 2k tokens, output 300); structured output enforced via JSON schema; PII pre-check (reject if unmasked PII present); output forbidden-term scan; full audit (`prompt_version`, `model`, `latency`, `tokens`).
+Sole holder of the Neev credential (Workload Identity → Secret Manager CSI, mounted once, not fetched per call). No other service account can call the Neev host; Istio egress allow-lists that host only from this service. Non-prod overlays replace the adapter with `stub`, which returns canned enum output and increments `cqrs_neev_stub_calls_total`. A test that sees a real Neev dial fails CI.
+
+**gRPC**
+
+| RPC | Neev tier | When the caller may invoke it |
+|---|---|---|
+| `Classify(text, schema, resolutionId)` | S — small classification model | In-process classifier confidence < 0.6 |
+| `Paraphrase(templateId, vars, resolutionId)` | G — smallest approved generative model | `LLM_PARAPHRASE_ENABLED=true` and the rendered template passed the forbidden-term validator |
+| `Embed(texts[])` | E — 768-d embedding | Batch job only (`cqrs-knowledge` ingestion). Rejected when `caller != knowledge-batch` |
+
+**Adapter order for `Classify` and `Paraphrase`**
+
+1. Kill switch `llm` or channel budget exhausted → `BUDGET_EXHAUSTED`, no socket opened.
+2. PII scan on the dynamic suffix. Hit → `PII_IN_PROMPT`, no socket opened.
+3. Token-count the suffix with the Neev tokenizer. Above the cap → truncate on a whitespace boundary. Still above the cap after truncation → refuse locally.
+4. Exact cache `neev:exact:<sha256(model|prompt_version|canonical)>`. Hit → return, record `tokens=0`.
+5. Paraphrase only: semantic cache lookup against stored template vectors, cosine ≥ 0.97. Hit → return.
+6. Bulkhead (max in-flight) and token-per-second smoother. If either is saturated → `BUDGET_EXHAUSTED` (caller uses the template; the customer request does not wait).
+7. HTTP POST to the Neev private endpoint. Body: cached-prefix id, dynamic suffix, `maxOutputTokens`, `temperature=0`, `candidateCount=1`, JSON schema, idempotency key `resolutionId:op`. Timeout 1.0 s. **No retry on timeout** (the platform may already have billed the call).
+8. On schema failure, one shorter repair call, same idempotency scope, counted in the budget. Second failure → error to caller, caller falls back to the template.
+9. Forbidden-term scan on the completion. Fail → discard completion, template fallback.
+10. Store exact-cache entry. Increment Prometheus counters. Do not write the prompt or the completion to a log, a table, a trace attribute or a Pub/Sub message.
+
+**Caps (defaults, ConfigMap, lower in production if the price card changes)**
+
+| Operation | Input | Output | Notes |
+|---|---|---|---|
+| Classify | 256 | 32 | Dynamic suffix only; system prompt is the cached prefix |
+| Paraphrase | 200 dynamic | 120 | Prefix is the approved template instructions, cached |
+| Embed | 8,000 tokens per batch request | — | Up to 64 chunks per request; skip chunk when `content_sha256` already has a vector |
+
+**Budget counters (Redis, UTC day bucket)**
+
+| Key | Limit default | On breach |
+|---|---|---|
+| `neev:inr:day:<yyyymmdd>` | Global daily INR ceiling | Shed all tiers |
+| `neev:inr:day:<yyyymmdd>:<channel>` | Per-channel ceiling | Shed that channel |
+| `neev:calls:day:<yyyymmdd>:<customerHash>` | 20 | Shed that customer |
+| `neev:embed:inr:day:<yyyymmdd>` | Separate embedding ceiling | Pause the batch |
+
+The INR estimate uses the price card in `neev_price_card` (input, output, cache-read, embedding, per 1,000 tokens). After the call, the estimate is corrected with `usageMetadata` from the Neev response (`promptTokenCount`, `cachedContentTokenCount`, `candidatesTokenCount`). The correction is applied to the same day bucket so the shed tracks the invoice, not the guess.
+
+**Persistence.** No per-call row. High volume makes a row per call its own cost. The system of record for tokens is Prometheus (`cqrs_neev_tokens_total{op,tier,kind}` where `kind` is `input|output|cached|embedding`). A nightly rollup writes one row per day per op into `model_usage_daily` for FinOps, and compares it to the Neev usage export. Drift > 5 % raises `cqrs_neev_reconcile_drift_ratio`.
+
+**Idempotency.** `neev:idem:<resolutionId>:<op>` for 10 minutes. A redelivery returns the cached structured output. The HTTP idempotency key is forwarded so a Neev-side retry storm cannot double-bill when Neev honours it; the local key covers the case where Neev does not.
 
 ### 4.16 CQR Assistant SDK (TypeScript)
 
@@ -744,10 +787,32 @@ CREATE TABLE audit_event (
   versions JSONB  -- {catalog, template, prompt, model, sanitizer, rules_snapshot}
 ) PARTITION BY RANGE (at);
 
+-- Neev cost (aggregates only; never prompt or completion text)
+CREATE TABLE prompt (
+  prompt_id TEXT NOT NULL, version INT NOT NULL, op TEXT NOT NULL CHECK (op IN ('CLASSIFY','PARAPHRASE','EMBED')),
+  body_hash TEXT NOT NULL, cached_prefix_id TEXT, approved BOOLEAN NOT NULL DEFAULT false,
+  max_input_tokens INT NOT NULL, max_output_tokens INT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (prompt_id, version)
+);
+CREATE TABLE neev_price_card (
+  effective_from DATE PRIMARY KEY,
+  inr_per_1k_input_s NUMERIC(12,6) NOT NULL, inr_per_1k_output_s NUMERIC(12,6) NOT NULL,
+  inr_per_1k_input_g NUMERIC(12,6) NOT NULL, inr_per_1k_output_g NUMERIC(12,6) NOT NULL,
+  inr_per_1k_cache_read NUMERIC(12,6) NOT NULL, inr_per_1k_embed NUMERIC(12,6) NOT NULL
+);
+CREATE TABLE model_usage_daily (
+  day DATE NOT NULL, channel TEXT NOT NULL, op TEXT NOT NULL, tier TEXT NOT NULL,
+  calls BIGINT NOT NULL, cache_hits BIGINT NOT NULL,
+  tokens_input BIGINT NOT NULL, tokens_output BIGINT NOT NULL, tokens_cached BIGINT NOT NULL,
+  inr_estimated NUMERIC(14,2) NOT NULL, inr_neev_export NUMERIC(14,2),
+  PRIMARY KEY (day, channel, op, tier)
+);
+
 -- Knowledge (pgvector)
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE TABLE kb_chunk (
   chunk_id TEXT PRIMARY KEY, source TEXT NOT NULL, module TEXT, title TEXT, text_safe TEXT NOT NULL,
+  content_sha256 TEXT NOT NULL UNIQUE,             -- skip Neev Embed when unchanged
   sanitized_by_version TEXT NOT NULL CHECK (sanitized_by_version <> ''),
   embedding vector(768) NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -776,6 +841,12 @@ CREATE INDEX ON safe_pattern USING hnsw (embedding vector_cosine_ops);
 | `rules:snap:<id>` | JSON | 300 s | Rules snapshot |
 | `flags` | hash | 30 s | Feature flags / kill switch |
 | `idem:<key>` | JSON | 24 h | Idempotency (mirror of table for fast path) |
+| `neev:exact:<sha256>` | JSON (structured output only, no prompt) | 24 h classify / 7 d paraphrase | Exact Neev response cache |
+| `neev:idem:<resolutionId>:<op>` | JSON | 10 min | Stop a redelivery calling Neev again |
+| `neev:inr:day:<yyyymmdd>` | string (paise) | 48 h | Global daily Neev spend |
+| `neev:inr:day:<yyyymmdd>:<channel>` | string (paise) | 48 h | Per-channel daily Neev spend |
+| `neev:calls:day:<yyyymmdd>:<customerHash>` | counter | 48 h | Per-customer daily Neev call cap |
+| `neev:embed:inr:day:<yyyymmdd>` | string (paise) | 48 h | Embedding batch ceiling |
 
 ### 6.4 BigQuery `cqrs_summary` output tables (produced by the Drishti/Dataflow pre-aggregation pipeline, read by projections)
 
@@ -792,7 +863,7 @@ Projection queries always filter on the partition column and set `maximum_bytes_
 
 ### 6.5 Data retention jobs
 
-Partition drop: `resolution_request`/`audit_event` monthly partitions beyond policy (90 d / 180 d online) → export to Cloud Storage (CMEK) before drop. `rca_cache` and `idempotency` purged by `expires_at` hourly.
+Partition drop: `resolution_request`/`audit_event` monthly partitions beyond policy (90 d / 180 d online) → export to Cloud Storage (CMEK) before drop. `rca_cache` and `idempotency` purged by `expires_at` hourly. `model_usage_daily` retained 400 days (aggregates only, small). Redis Neev keys expire by TTL; they are not persisted to Postgres.
 
 ---
 
@@ -805,7 +876,7 @@ Partition drop: `resolution_request`/`audit_event` monthly partitions beyond pol
 | `cqrs.ticket.requested.v1` | `{resolutionId, correlationId, customerHash, fingerprint, category, impact, severity, safeSummary, consent, ticketPayload{crm,snow}, idempotencyKey}` | `correlationId` | ticket workers |
 | `cqrs.ticket.updated.v1` | `{ticketId, crmReference, snowReference, status, at}` | `ticketId` | notifications, projections, learning |
 | `cqrs.feedback.received.v1` | `{resolutionId, helpful, reason, at}` | `resolutionId` | learning |
-| `cqrs.notification.requested.v1` | `{customerHash, channel, kind, resolutionId|ticketId, locale}` | `customerHash` | channel notification service |
+| `cqrs.notification.requested.v1` | `{customerHash, channel, kind, resolutionId|ticketId, locale, incidentId?}` | `customerHash` | in-app / push only. SMS is not a consumer. Collapse to one push per customer per `incidentId` |
 | `cqrs.banner.changed.v1` | `{scope, module, active, message, expectedResolutionMinutes, at}` | `scope` | gateway, SDK config |
 | `cqrs.rca.async.v1` | `{resolutionId, correlationId, errorCode, transactionId, module}` | `resolutionId` | resolution async workers |
 | `drishti.rca.sanitized.v1` | Safe RCA Object + `{fingerprint, module, trending}` | `fingerprint` | cache warmers |
@@ -1146,7 +1217,74 @@ Nightly job: pull service names from the service registry/Istio (`ServiceEntry`,
 
 ### 10.7 Cost guardrails
 
-Projection and any BigQuery job: `maximum_bytes_billed` set; dry-run estimate must be < limit; partition filter required (`require_partition_filter=true` on tables); label jobs `cqrs=projection` for billing export; alert if daily bytes > budget. Drishti-side: TTL cache, reads/min limiter, sampling — exported as metrics to the CQRS cost dashboard.
+Implements HLD §20. The hot-path order is local refusal, then cache, then a capped Neev call. BigQuery and audit-log controls sit beside that, because a cheap model call on top of a `DATA_READ` log per SQL statement is still an expensive request.
+
+**Neev (see §4.15 for the adapter).** Additional invariants:
+
+- Prompt files in git are hashed into `prompt.body_hash`. The release gate fails when the evaluated tokens/call on the golden set rise more than 15 % versus the previous approved version.
+- `go/ast` lint (`internal/cost/logforbid`) fails the build if a `slog` attribute key is `prompt`, `completion`, `body`, `authorization`, `sql`, or `pan`.
+- k6 and shadow jobs set `NEEV_ADAPTER=stub`. The stub's HTTP client is nil. A dial to the production Neev host from a non-prod namespace is denied by NetworkPolicy and by the absence of the secret.
+
+**BigQuery.** Projection SQL lives in `sql/projection/` and is rejected in CI unless it (a) references a partition column in the `WHERE`, (b) lists columns explicitly, (c) sets `maximum_bytes_billed` (default 2 GiB). At runtime the worker dry-runs the job and skips submission when `totalBytesProcessed` exceeds the cap, incrementing `cqrs_bq_jobs_skipped_total`. Labels: `cqrs=projection`. Tables are created with `require_partition_filter=true` and partition expiry 30 days. CQRS has no reservation; it uses on-demand.
+
+**Pub/Sub.** `proto`/JSON schema max serialised size 8 KB, checked before publish. Subscriptions set `retain_acked_messages=false`, message retention 24 h, exactly one consumer group each. Dead-letter `max_delivery_attempts=5`.
+
+**Redis and Postgres.** Cache values are size-capped (16 KB). A value over the cap is not stored. Postgres row growth alert at 70 % of allocated disk; logs are not a table.
+
+**Traces and metrics.** Tracer sampler: `ParentBased(TraceIDRatio(0.01))` with a forced record on error and on `rca.ran=true`. Metric label allow-list enforced in the registry constructor; registering a label outside `{plane, module, status, op, tier, kind, cache, reason, service}` panics at startup in tests.
+
+### 10.8 Production log and Data Access audit configuration
+
+**Emit policy (process).** Gateway writes one INFO line per completed request: `ts, level, service, version, correlationId, resolutionId, module, status, durationMs, neevCalled (bool), rcaRan (bool)`. No headers, no body. Other services use level WARN. Debug is compiled out of the prod image (`//go:build !prod` for verbose helpers).
+
+**Mesh.** Istio `Telemetry` access log filter:
+
+```yaml
+apiVersion: telemetry.istio.io/v1
+kind: Telemetry
+metadata: { name: cqrs-access-sample, namespace: cqrs }
+spec:
+  accessLogging:
+    - providers: [{ name: envoy }]
+      filter:
+        expression: 'response.code >= 400 || random(100) < 1'
+```
+
+Health-check user agents and paths `/healthz`, `/readyz` are excluded again at the logging router so a misconfigured probe cannot create ingestion.
+
+**Cloud Logging sinks (CQRS project).** `_Default` keeps a short retention only as a backstop and excludes the streams below. Dedicated buckets are the billed copies, one each.
+
+| Sink | Destination | Include | Exclude | Retention |
+|---|---|---|---|---|
+| `cqrs-app` | Log bucket, standard | `resource.labels.namespace_name="cqrs"` AND severity ≥ INFO at gateway, ≥ WARNING elsewhere | health paths, `textPayload` debug, any `jsonPayload.prompt` or `jsonPayload.completion` | 7 days |
+| `cqrs-admin-activity` | Log bucket, locked | `logName:"cloudaudit.googleapis.com/activity"` | — | 400 days |
+| `cqrs-human-access` | Log bucket → GCS Coldline daily | `logName:"cloudaudit.googleapis.com/data_access"` AND principal is a human or the break-glass group | workload SAs `cqrs-*@*.iam.gserviceaccount.com` | 30 days hot, then archive |
+| `_Default` | existing bucket | — | the inclusion of the three sinks above is matched by an exclusion so the event is not stored twice; also exclude health, debug, and all workload `data_access` | 3 days |
+
+Exclusion filter (applied to `_Default` and as the inverse of `cqrs-human-access`):
+
+```
+logName:"cloudaudit.googleapis.com/data_access"
+AND protoPayload.authenticationInfo.principalEmail=~"^cqrs-.*\\.iam\\.gserviceaccount\\.com$"
+```
+
+**Audit-log config (project), Data Access off for workloads.**
+
+| Service | Log type enabled | Exempted members |
+|---|---|---|
+| `cloudsql.googleapis.com` | none | — |
+| `bigquery.googleapis.com` | `DATA_READ`, `DATA_WRITE` for human principals only | `serviceAccount:cqrs-projection@…`, `serviceAccount:cqrs-learning@…` |
+| `secretmanager.googleapis.com` | none for data read | accessor SA exempt if a folder policy forces it on |
+| `cloudkms.googleapis.com` | none for data read | CMEK workload SA exempt |
+| `storage.googleapis.com` | `DATA_WRITE` | workload SA exempt from `DATA_READ` |
+| `pubsub.googleapis.com` | none | — |
+| `aiplatform.googleapis.com` (if Neev is hosted on Vertex in the bank tenancy) | none | `serviceAccount:model-gateway@…` exempt from `DATA_READ` and `DATA_WRITE` so predict calls are not logged |
+
+Admin Activity is not configurable and stays on. Break-glass is a time-boxed IAM condition on a group, ticketed, 4 hours, reverted by a scheduled pipeline that re-applies this table. Alert `cqrs_data_access_gb_ingested` > ceiling (default 2 GB/day) pages FinOps and re-runs the exclusion.
+
+**Secret and KMS call rate.** CSI driver mounts secrets; the process does not call `AccessSecretVersion` per request. Envelope keys are cached in memory for their TTL. Both choices are cost controls as well as latency controls: a per-request access would be a `DATA_READ` event if anyone later enables that log type.
+
+**Drishti.** RCA jobs already carry a reads-per-minute limiter and a TTL. CQRS records only `rca.ran` and bytes billed exported by Drishti (`cqrs_bq_bytes_billed_total{job="rca"}`). CQRS does not turn on data-access logs in the Drishti project.
 
 ---
 
@@ -1175,7 +1313,7 @@ Backpressure: Command-plane consumers use flow control (max outstanding messages
 |---|---|
 | JWT validation | `github.com/lestrrat-go/jwx` with JWKS cache; required claims `sub, aud, exp, iat, device_id, channel, session_id`; clock skew ≤ 30 s |
 | mTLS | Istio `PeerAuthentication STRICT` in `cqrs` and `drishti` namespaces; `AuthorizationPolicy` allowing only `cqrs-resolution` → `drishti-safe-api` |
-| Workload identity | GKE Workload Identity for Cloud SQL, Pub/Sub, BigQuery, Secret Manager, Vertex AI; least-privilege service accounts per service |
+| Workload identity | GKE Workload Identity for Cloud SQL, Pub/Sub, BigQuery, Secret Manager and the Neev credential; least-privilege service accounts per service. Only `model-gateway` can invoke Neev |
 | Secrets | Secret Manager + CSI driver; rotation ≤ 90 d; no secrets in env dumps/logs |
 | PII masking | `internal/gateway/masking` regex set + Luhn; unit-tested corpus; masked tokens preserved for template rendering only when needed |
 | Encryption | CMEK on Cloud SQL, BigQuery, GCS, Pub/Sub; TLS 1.2+; `pgcrypto` for transaction identifiers at rest |
@@ -1184,7 +1322,7 @@ Backpressure: Command-plane consumers use flow control (max outstanding messages
 | Prompt-injection | Free text sanitised (length, control chars), wrapped as data not instructions; model output must match schema; injection canaries in eval set |
 | Output validation | Forbidden-term validator on every customer message and ticket field; DLP API scan on ticket payloads (info types: PERSON_NAME, PHONE, PAN, CREDIT_CARD, IP_ADDRESS) |
 | Audit | `audit_event` + `cqrs.audit.v1` → BigQuery (append-only) and GCS (object lock); contains versions of catalogue, template, prompt, model, sanitizer, rules snapshot |
-| Network | Private GKE, `NetworkPolicy` default-deny, egress via Istio egress gateway allow-list (CRM, SNOW, Vertex AI endpoints) |
+| Network | Private GKE, `NetworkPolicy` default-deny, egress via Istio egress gateway allow-list (CRM, SNOW, Neev private API). No Cloud NAT route to Neev |
 | Supply chain | Cosign-signed images, SBOM (Syft), Trivy scan gate, Binary Authorization |
 | Webhooks | HMAC-SHA256 signature + timestamp window ± 5 min + replay cache |
 
@@ -1206,6 +1344,23 @@ HITL_SLA_MINUTES: "15"
 HITL_AUTO_APPROVE_AFTER_SLA: "true"
 TICKET_DEDUP_WINDOW: "1h"
 LLM_PARAPHRASE_ENABLED: "false"
+NEEV_ADAPTER: "neev"                 # prod only; dev/sit/uat/preprod/k6 = stub
+NEEV_ENDPOINT: "https://neev.internal/v1/infer"   # PSC / in-VPC
+NEEV_CLASSIFY_MAX_INPUT_TOKENS: "256"
+NEEV_CLASSIFY_MAX_OUTPUT_TOKENS: "32"
+NEEV_PARAPHRASE_MAX_INPUT_TOKENS: "200"
+NEEV_PARAPHRASE_MAX_OUTPUT_TOKENS: "120"
+NEEV_TIMEOUT_MS: "1000"
+NEEV_MAX_INFLIGHT: "32"
+NEEV_DAILY_INR_GLOBAL: "0"           # set from the FinOps envelope before go-live; 0 sheds all calls
+NEEV_DAILY_INR_MB: "0"
+NEEV_DAILY_INR_NB: "0"
+NEEV_CUSTOMER_CALLS_PER_DAY: "20"
+NEEV_EMBED_DAILY_INR: "0"
+NEEV_EXACT_CACHE_TTL_S: "86400"
+NEEV_RECONCILE_DRIFT_RATIO: "0.05"
+DATA_ACCESS_GB_DAILY_CEILING: "2"
+BQ_MAX_BYTES_BILLED: "2147483648"
 LOCALES: "en-IN,hi-IN"
 ```
 
@@ -1218,10 +1373,10 @@ Feature flags (per module × channel): `cqrs.enabled`, `rca.enabled`, `ticket.au
 | Signal | Detail |
 |---|---|
 | Traces | OpenTelemetry SDK; root span at gateway; `correlation.id`, `resolution.id`, `module`, `category` attributes; Drishti span attributes limited to `rca.ran`, `rca.ref`, `sanitizer.version` |
-| Metrics (Prometheus names) | `cqrs_requests_total{plane,module,status}`, `cqrs_latency_seconds{hop}`, `cqrs_cache_hit_ratio{cache}`, `cqrs_rca_trigger_total{condition}`, `cqrs_rca_suppressed_total{suppressor}`, `cqrs_rca_latency_seconds`, `cqrs_sanitizer_rejections_total`, `cqrs_forbidden_term_blocks_total{stage}`, `cqrs_tickets_total{system,status}`, `cqrs_ticket_dedup_total`, `cqrs_hitl_queue_depth`, `cqrs_degraded_total{reason}`, `cqrs_llm_tokens_total{op}`, `cqrs_bq_bytes_billed_total{job}`, `cqrs_cost_per_resolution_inr` |
-| Logs | JSON; fields `ts, level, service, version, correlationId, resolutionId, event, durationMs`; no bodies; PII masked; sampled debug in non-prod only |
+| Metrics (Prometheus names) | `cqrs_requests_total{plane,module,status}`, `cqrs_latency_seconds{hop}`, `cqrs_cache_hit_ratio{cache}`, `cqrs_rca_trigger_total{condition}`, `cqrs_rca_suppressed_total{suppressor}`, `cqrs_rca_latency_seconds`, `cqrs_sanitizer_rejections_total`, `cqrs_forbidden_term_blocks_total{stage}`, `cqrs_tickets_total{system,status}`, `cqrs_ticket_dedup_total`, `cqrs_hitl_queue_depth`, `cqrs_degraded_total{reason}`, `cqrs_neev_calls_total{op,tier,result}`, `cqrs_neev_tokens_total{op,tier,kind}`, `cqrs_neev_budget_ratio{channel}`, `cqrs_neev_reconcile_drift_ratio`, `cqrs_neev_stub_calls_total`, `cqrs_bq_bytes_billed_total{job}`, `cqrs_bq_jobs_skipped_total`, `cqrs_log_gb_ingested{bucket}`, `cqrs_data_access_gb_ingested`, `cqrs_cost_per_resolution_inr`. Label allow-list in §10.7. `cqrs_llm_tokens_total` is the previous name of `cqrs_neev_tokens_total` and is not registered |
+| Logs | JSON; gateway one INFO line per request with `ts, level, service, version, correlationId, resolutionId, module, status, durationMs, neevCalled, rcaRan`; other services WARN and above; no bodies, prompts or completions; PII masked; debug absent from the prod image |
 | SLOs | Availability 99.95 % (Query); P95 budgets per HLD §17.2; leak incidents 0; ticket accuracy ≥ 95 %; HITL SLA ≤ 15 min |
-| Alerts | multi-window burn rate (2 %/1 h, 5 %/6 h); `cqrs_sanitizer_rejections_total` rate > 1/min; any `cqrs_forbidden_term_blocks_total{stage="final"}` > 0; DLQ depth; HITL depth > 50; budget 80 %/100 % |
+| Alerts | multi-window burn rate (2 %/1 h, 5 %/6 h); `cqrs_sanitizer_rejections_total` rate > 1/min; any `cqrs_forbidden_term_blocks_total{stage="final"}` > 0; DLQ depth; HITL depth > 50; Neev budget 50/80/100 %; reconcile drift > 5 %; `cqrs_data_access_gb_ingested` above ceiling; BigQuery daily bytes above budget; log GB ingested above budget |
 | Dashboards | Customer outcomes; RCA economics (trigger vs suppression, cost); Ticketing; HITL; Dependencies; Operations insights (failure trends, recurring issues, partner-bank performance, system health, proactive alerts) |
 
 ---
@@ -1285,7 +1440,7 @@ spec:
       to: [{ operation: { methods: ["POST","GET"], paths: ["/api/drishti/safe-rules/resolve","/cqr/safe-rca*"] } }]
 ```
 
-Also per service: `Service`, `ServiceAccount` (Workload Identity annotation), `NetworkPolicy` (default deny + explicit egress), `VirtualService` (`/v1/cqrs/q/*` → gateway with canary weights), `DestinationRule` (outlier detection, connection pools), `ServiceEntry` for CRM/SNOW/Vertex AI egress.
+Also per service: `Service`, `ServiceAccount` (Workload Identity annotation), `NetworkPolicy` (default deny + explicit egress), `VirtualService` (`/v1/cqrs/q/*` → gateway with canary weights), `DestinationRule` (outlier detection, connection pools), `ServiceEntry` for CRM, SNOW and the Neev private host. Only `model-gateway` may select that `ServiceEntry`. GKE serial-port logging is disabled on the node pool. The prod overlay sets `NEEV_ADAPTER=neev`; every other overlay sets `stub` and does not mount the Neev secret.
 
 ### 15.2 Environments and pipeline
 
@@ -1296,7 +1451,7 @@ Also per service: `Service`, `ServiceAccount` (Workload Identity annotation), `N
 | Leak | forbidden-term suite over templates/fixtures (blocking) |
 | Deploy dev/sit | Argo CD auto-sync |
 | UAT | e2e scenarios Cases A–D, outage, async, HITL; CRM/SNOW sandboxes; Safe API stub with recorded fixtures |
-| Pre-prod | shadow traffic from prod (responses not returned to customers); load test k6 to 100k rps on Query plane |
+| Pre-prod | shadow traffic from prod (responses not returned to customers; Neev stub; no tickets created); load test k6 to 100k rps on Query plane against the stub, with an assertion of zero dials to the Neev host |
 | Prod | canary 1 % → 10 % → 50 % → 100 % by Istio weights; module-by-module flags; automatic rollback on SLO burn |
 
 ### 15.3 Database migrations
@@ -1315,10 +1470,10 @@ Also per service: `Service`, `ServiceAccount` (Workload Identity annotation), `N
 | Leak tests | corpus of internal RCA strings (service names, pods, stack traces, SQL, cost lines) must never appear in any output; sanitizer fixtures (internal → safe) | `test/leak`, run in CI and nightly on sampled prod outputs |
 | Integration | services with Postgres/Redis/Pub/Sub emulators; Safe API stub | Testcontainers |
 | E2E scenarios | Case A (functional), B (known technical), C (unknown → RCA), D (severity HIGH → tickets), outage banner, async, HITL approve/reject, dedup, consent flow, feedback → promotion | `test/e2e` |
-| Load | Query plane 100k rps with 70 % functional/known mix; outage burst; cache cold start | k6 + Grafana |
+| Load | Query plane 100k rps with 70 % functional/known mix; outage burst; cache cold start. Neev adapter is the stub; the test fails if `cqrs_neev_stub_calls_total` is accompanied by any dial metric to the Neev host | k6 + Grafana |
 | Chaos | Drishti down, CRM down, Redis down, Postgres failover; verify degraded modes and no leaks | LitmusChaos |
 | Security | SAST/DAST, dependency scanning, prompt-injection suite, JWT/device-binding negative tests, RBAC tests | OWASP ZAP, gosec |
-| LLM evaluation | classification accuracy ≥ 0.9 on golden set; paraphrase similarity ≥ 0.85; leak 0; latency | offline Python harness, gated release |
+| LLM evaluation | classification accuracy ≥ 0.9 on golden set; paraphrase similarity ≥ 0.85; leak 0; latency; tokens/call within 15 % of the approved prompt version | offline harness against recorded Neev responses or the non-prod Neev project, gated release |
 | DR | failover drill to asia-south2; RPO/RTO measured | semi-annual |
 
 Acceptance criteria per FR are derived from HLD §7 and tracked in the test management tool with the FR IDs.
@@ -1337,6 +1492,9 @@ Acceptance criteria per FR are derived from HLD §7 and tracked in the test mana
 | RB-06 BigQuery budget exceeded | budget alert | pause projections → inspect job bytes → fix partition filters / lower `MAX_BYTES_BILLED` → resume |
 | RB-07 Template rollback | wrong customer message reported | deactivate template version in admin → previous approved version active automatically → audit |
 | RB-08 Leak detected in production sample | nightly leak job | kill switch for affected category → purge cached responses → fix sanitizer/validator → post-incident review |
+| RB-09 Neev budget exhausted | `cqrs_neev_budget_ratio` = 1, or drift > 5 % | confirm shed is returning templates (`result=budget`) → check for a second client or prompt-logging → raise the ceiling only with FinOps approval → reconcile the Neev export the next day |
+| RB-10 Data Access ingestion spike | `cqrs_data_access_gb_ingested` above ceiling | re-apply the workload exclusion → identify the service that was enabled → confirm break-glass window → revoke if expired → confirm `_Default` is not storing a second copy |
+| RB-11 BigQuery job skipped | `cqrs_bq_jobs_skipped_total` climbing | read the dry-run bytes → add the missing partition predicate or lower the scanned columns → do not raise `maximum_bytes_billed` to make the job pass |
 
 ---
 
