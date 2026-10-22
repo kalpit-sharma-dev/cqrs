@@ -4,11 +4,11 @@
 | Field | Value |
 |---|---|
 | Document | CQRS Low-Level Design (LLD) — Go implementation |
-| Version | 1.1 |
+| Version | 1.2 |
 | Status | Draft for engineering review |
 | Date | 22 October 2026 |
 | Classification | Internal |
-| Parent | `CQRS-HLD.md` v1.1 (design decisions DD-01…DD-16 apply; §20 is the cost baseline this LLD implements) |
+| Parent | `CQRS-HLD.md` v1.2 (design decisions DD-01…DD-18 apply; §20 is the cost baseline; §11.7–§11.9 are the payment, statement and locale rules) |
 | Implementation language | Go 1.23+ for all CQRS services (HLD DD-07); Python permitted for offline evaluation and embedding batch jobs; TypeScript for the MB/NB SDK |
 | Platform | GKE + ASM/Istio, Cloud SQL PostgreSQL 16 + pgvector, Memorystore Redis 7, Pub/Sub, BigQuery, **Neev AI Models** (private in-region API), Secret Manager, Cloud SQL Auth Proxy / Workload Identity |
 
@@ -382,7 +382,11 @@ The INR estimate uses the price card in `neev_price_card` (input, output, cache-
 
 - `CqrAssistant.init({ baseUrl, getToken, channel, appVersion })`
 - `onFailure(event: FailureEvent)` auto-trigger hook (debounced per correlation ID); `askCqr(freeText?)`; `renderResolution(res)`; `pollResolution(id)`; `getBanner(module)`; `createTicket(resolutionId, consent)`; `getTicket(ref)`; `sendFeedback(resolutionId, helpful, text?)`.
-- Correlation ID: reuse the failing request's ID from the app's HTTP layer; never generate a new one for auto-trigger.
+- Correlation ID: reuse the failing request's ID from the app's HTTP layer. If it is missing, do not invent one. Show the static safe message and the complaint link (`CQRS-4001` is not sent with a synthetic id).
+- Debounce `onFailure` per correlation ID for 60 s. Persist the last `resolutionId` so a process restart can poll.
+- Offline: show the cached banner when present. On a payment module, after the customer has submitted and the device has no network, show the local pending string ("We are still confirming this payment. Please do not pay again."). Do not show a retry affordance.
+- Render `customerMessage` as native text with the channel's accessibility traits. Do not draw it to a bitmap.
+- Every render includes the complaint action, including kill-switch and degraded responses.
 
 ---
 
@@ -421,6 +425,7 @@ Response `200`
   "customerMessage": "Your payment could not be processed due to insufficient balance.",
   "nextBestAction": "ADD_FUNDS",
   "steps": ["Add funds to your account", "Retry the payment"],
+  "moneyMovement": "NOT_DEBITED",
   "retry": { "shouldRetry": true, "retryAfterSeconds": 0 },
   "estimatedResolutionMinutes": null,
   "ticket": null,
@@ -437,7 +442,9 @@ Response with ticket: `"ticket": { "status": "CREATED", "crmReference": "CRM1234
 
 #### `GET /v1/cqrs/q/status-banner?module=UPI` → `{ "active": true, "scope": "MODULE", "message": "Incident ongoing — we are working on it. Please try after some time.", "since": "...", "expectedResolutionMinutes": 45 }`
 
-#### `GET /v1/cqrs/q/tickets/{reference}` → `{ "crmReference", "snowReference", "status": "OPEN|IN_PROGRESS|RESOLVED|CLOSED", "lastUpdate", "customerMessage" }`
+#### `GET /v1/cqrs/q/tickets/{reference}` → `{ "crmReference", "snowReference", "status": "OPEN|IN_PROGRESS|RESOLVED|CLOSED", "lastUpdate", "customerMessage", "complaintOpenedAt", "tatDueAt" }`
+
+`customerMessage` on both the resolution and the ticket is the frozen sentence. It is not re-rendered from the current template.
 
 ### 5.2 Command plane (`/v1/cqrs/c/**`) — `Idempotency-Key` required
 
@@ -498,6 +505,10 @@ Safe RCA Object schema (JSON Schema excerpt)
 ### 5.5 Admin API (internal, SSO + RBAC)
 
 `GET/PUT /admin/v1/catalog/{errorCode}`, `GET/POST/PUT /admin/v1/templates`, `POST /admin/v1/templates/{id}/approve`, `GET/PUT /admin/v1/forbidden-terms`, `GET/PUT /admin/v1/flags`, `POST /admin/v1/kill-switch`, `GET/PUT /admin/v1/banner`, `GET /admin/v1/hitl`, `POST /admin/v1/hitl/{id}/approve|reject`, `POST /admin/v1/promotions/{id}/approve`, `GET /admin/v1/metrics/*`.
+
+`GET /internal/v1/cqrs/statements/{crmReference}` — SSO role `agent` or `approver`. Returns `{customerMessage, locale, shownAt, templateId, templateVersion, category, ticketStatus, complaintOpenedAt, tatDueAt, correlationId}`. Does not return `decision_trace`, RCA text, or service names. Audited.
+
+`POST /internal/v1/cqrs/erasure` — called only by the bank erasure workflow, role `erasure`. Body `{customerHash, requestId}`. Tokenises direct identifiers. Skips rows with `legal_hold=true`. Does not delete the frozen sentence inside the 180-day CERT-In window.
 
 ### 5.6 Error codes
 
@@ -613,8 +624,11 @@ CREATE TABLE resolution_result (
   fingerprint        TEXT,
   template_id        TEXT NOT NULL,
   template_version   INT NOT NULL,
-  customer_message   TEXT NOT NULL,
-  next_best_action   TEXT NOT NULL,
+  advice_locale      TEXT NOT NULL,
+  customer_message   TEXT NOT NULL,                  -- frozen at show-time (DD-18)
+  advice_shown_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  money_movement     TEXT NOT NULL CHECK (money_movement IN ('NOT_A_PAYMENT','NOT_DEBITED','SUCCEEDED','REVERSED','PENDING_UNKNOWN')),
+  next_best_action   TEXT NOT NULL CHECK (next_best_action IN ('NONE','ADD_FUNDS','CHECK_STATUS','VIEW_RECEIPT','RETRY_LATER','CONTACT_US','WAIT')),
   should_retry       BOOLEAN NOT NULL,
   retry_after_sec    INT,
   ticket_required    BOOLEAN NOT NULL,
@@ -627,8 +641,25 @@ CREATE TABLE resolution_result (
   degraded           BOOLEAN NOT NULL DEFAULT FALSE,
   confidence         REAL,
   latency_ms         INT,
-  completed_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+  completed_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  legal_hold         BOOLEAN NOT NULL DEFAULT FALSE,
+  CONSTRAINT retry_requires_safe_money_state CHECK (
+    should_retry = FALSE OR money_movement IN ('NOT_DEBITED', 'NOT_A_PAYMENT')
+  )
 );
+CREATE FUNCTION cqrs_freeze_advice() RETURNS trigger AS $$
+BEGIN
+  IF NEW.customer_message IS DISTINCT FROM OLD.customer_message
+     OR NEW.template_id IS DISTINCT FROM OLD.template_id
+     OR NEW.template_version IS DISTINCT FROM OLD.template_version
+     OR NEW.advice_locale IS DISTINCT FROM OLD.advice_locale THEN
+    RAISE EXCEPTION 'advice is frozen';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE TRIGGER resolution_result_freeze
+  BEFORE UPDATE ON resolution_result
+  FOR EACH ROW EXECUTE FUNCTION cqrs_freeze_advice();
 
 CREATE TABLE error_catalog (
   error_code        TEXT NOT NULL,
@@ -743,6 +774,8 @@ CREATE TABLE ticket (
   safe_summary          TEXT NOT NULL,
   consent_given         BOOLEAN NOT NULL,
   consent_version       TEXT,
+  complaint_opened_at   TIMESTAMPTZ,                  -- set once, on Raise a complaint
+  tat_due_at            TIMESTAMPTZ,                  -- complaint_opened_at + GRIEVANCE_TAT
   idempotency_key       TEXT UNIQUE,
   created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -1187,9 +1220,14 @@ The CQRS fingerprint must be computed identically to Drishti's (shared Go packag
 
 ```go
 func Compose(ctx context.Context, d Decision, loc Locale, ch Channel) (CustomerResponse, error) {
-    t := templates.Get(d.TemplateID, loc)              // active + approved only
+    if d.MoneyMovement != NOT_DEBITED && d.MoneyMovement != NOT_A_PAYMENT {
+        d.TemplateID = moneyTemplate(d.MoneyMovement)  // SUCCEEDED | REVERSED | PENDING_UNKNOWN
+        d.ShouldRetry = false
+        d.FreeTextQuery = false                        // no Neev paraphrase on money-final states
+    }
+    t := templates.GetApproved(d.TemplateID, loc)      // else en-IN; error if neither is approved
     msg := render(t, vars(d))                          // strict allow-listed vars
-    if d.Category == FUNCTIONAL_ERROR && d.FreeTextQuery && flags.LLMParaphrase {
+    if d.MoneyMovement == NOT_DEBITED && d.Category == FUNCTIONAL_ERROR && d.FreeTextQuery && flags.LLMParaphrase {
         if p, err := modelgw.Paraphrase(ctx, t.ID, vars(d)); err == nil && similar(p, msg) >= 0.85 && validator.OK(p) {
             msg = p
         }
@@ -1205,10 +1243,11 @@ Validator = forbidden-term literal + regex scan (service registry names, namespa
 
 ```
 key = (customer_hash, fingerprint, hour_bucket)
-if open ticket with same correlation_id → return existing refs
+if open ticket with same correlation_id → return existing refs (do not touch complaint_opened_at)
 if parent incident active for module/global → create CRM case only, link parent_incident_ref
-else if unique index conflict on key → DEDUPED, return existing refs
+else if unique index conflict on key → DEDUPED, return existing refs and the original complaint_opened_at
 else create CRM (+ SNOW if required)
+if trigger == COMPLAINT and complaint_opened_at is null → set it now and tat_due_at = now + GRIEVANCE_TAT
 ```
 
 ### 10.6 Forbidden-term corpus generation
@@ -1286,6 +1325,33 @@ Admin Activity is not configurable and stays on. Break-glass is a time-boxed IAM
 
 **Drishti.** RCA jobs already carry a reads-per-minute limiter and a TTL. CQRS records only `rca.ran` and bytes billed exported by Drishti (`cqrs_bq_bytes_billed_total{job="rca"}`). CQRS does not turn on data-access logs in the Drishti project.
 
+### 10.9 Money-movement gate (DD-17)
+
+Runs after intent classification and **before** the RCA gate, for modules in `PAYMENT_MODULES`.
+
+```go
+func MoneyGate(ctx context.Context, r Request, d IntentDecision) MoneyMovement {
+    if !cfg.IsPayment(r.Module) { return NOT_A_PAYMENT }
+    st, err := txnStatus.Get(ctx, r.TransactionID) // 400 ms, no retry; st.Code + st.Debited
+    if err != nil { return PENDING_UNKNOWN }       // fail closed: do not advise a second payment
+    switch st.Code {
+    case "SUCCESS":
+        return SUCCEEDED
+    case "FAILED", "DECLINED":
+        if st.Debited { return PENDING_UNKNOWN }
+        return NOT_DEBITED
+    case "REVERSED":
+        return REVERSED
+    default: // PENDING, DEEMED, TIMEOUT, UNKNOWN
+        return PENDING_UNKNOWN
+    }
+}
+```
+
+`PENDING_UNKNOWN`, `SUCCEEDED` and `REVERSED` skip the RCA gate. `should_retry` is forced false and the composer selects `T-OK-01`, `T-REV-01` or `T-PEND-01`. The CHECK constraint on `resolution_result` rejects `should_retry=true` unless money movement is `NOT_DEBITED` or `NOT_A_PAYMENT` (login and other non-payment modules may still ask the customer to try again).
+
+While a module banner is active, payment requests do not each call the status API; they receive the banner plus the pending sentence and a status deep link.
+
 ---
 
 ## 11. Reliability: timeouts, retries, circuit breakers, degraded modes
@@ -1297,6 +1363,7 @@ Admin Activity is not configurable and stays on. Break-glass is a time-boxed IAM
 | PostgreSQL | 200 ms read / 500 ms write | 1 (read) | yes | read models from Redis; writes to outbox retry |
 | cqrs-rules / Common Services | 400 ms | 1 | yes | last snapshot; mark `degraded` |
 | cqrs-knowledge | 150 ms | 0 | yes | skip personalisation |
+| Transaction status | 400 ms | 0 | yes | `PENDING_UNKNOWN` (never a retry) |
 | Drishti Safe API | 2.5 s sync | 1 (conn errors) | yes | async job; category fallback |
 | model-gateway | 1.2 s | 0 | yes | template verbatim |
 | CRM / SNOW | 5 s | 5 with backoff (async) | yes | provisional reference; DLQ + alert |
@@ -1362,6 +1429,10 @@ NEEV_RECONCILE_DRIFT_RATIO: "0.05"
 DATA_ACCESS_GB_DAILY_CEILING: "2"
 BQ_MAX_BYTES_BILLED: "2147483648"
 LOCALES: "en-IN,hi-IN"
+FALLBACK_LOCALE: "en-IN"
+PAYMENT_MODULES: "UPI,IMPS,NEFT,RTGS,FT,CARDS,BILLPAY"
+GRIEVANCE_TAT: "720h"                # Compliance-owned; placeholder until they set it
+TXN_STATUS_TIMEOUT_MS: "400"
 ```
 
 Feature flags (per module × channel): `cqrs.enabled`, `rca.enabled`, `ticket.auto.enabled`, `llm.paraphrase`, `banner.auto`, `nli.enabled` (future). Kill switches: `global`, `module:<name>`, `rca`, `tickets`, `llm`. Flags are read from `cqrs-admin` through Redis (`flags` hash, 30 s) with in-memory fallback to last known.
@@ -1469,7 +1540,7 @@ Also per service: `Service`, `ServiceAccount` (Workload Identity annotation), `N
 | Contract | consumer-driven Pacts for CRM, SNOW, Drishti Safe API, rules; schema tests for Pub/Sub events | Pact, JSON Schema |
 | Leak tests | corpus of internal RCA strings (service names, pods, stack traces, SQL, cost lines) must never appear in any output; sanitizer fixtures (internal → safe) | `test/leak`, run in CI and nightly on sampled prod outputs |
 | Integration | services with Postgres/Redis/Pub/Sub emulators; Safe API stub | Testcontainers |
-| E2E scenarios | Case A (functional), B (known technical), C (unknown → RCA), D (severity HIGH → tickets), outage banner, async, HITL approve/reject, dedup, consent flow, feedback → promotion | `test/e2e` |
+| E2E scenarios | Case A (functional), B (known technical), C (unknown → RCA), D (severity HIGH → tickets), outage banner, async, HITL approve/reject, dedup, consent flow, feedback → promotion, payment succeeded-despite-error, payment pending, status API down, complaint clock not reset, template rollback leaves the stored sentence unchanged | `test/e2e` |
 | Load | Query plane 100k rps with 70 % functional/known mix; outage burst; cache cold start. Neev adapter is the stub; the test fails if `cqrs_neev_stub_calls_total` is accompanied by any dial metric to the Neev host | k6 + Grafana |
 | Chaos | Drishti down, CRM down, Redis down, Postgres failover; verify degraded modes and no leaks | LitmusChaos |
 | Security | SAST/DAST, dependency scanning, prompt-injection suite, JWT/device-binding negative tests, RBAC tests | OWASP ZAP, gosec |
@@ -1495,6 +1566,7 @@ Acceptance criteria per FR are derived from HLD §7 and tracked in the test mana
 | RB-09 Neev budget exhausted | `cqrs_neev_budget_ratio` = 1, or drift > 5 % | confirm shed is returning templates (`result=budget`) → check for a second client or prompt-logging → raise the ceiling only with FinOps approval → reconcile the Neev export the next day |
 | RB-10 Data Access ingestion spike | `cqrs_data_access_gb_ingested` above ceiling | re-apply the workload exclusion → identify the service that was enabled → confirm break-glass window → revoke if expired → confirm `_Default` is not storing a second copy |
 | RB-11 BigQuery job skipped | `cqrs_bq_jobs_skipped_total` climbing | read the dry-run bytes → add the missing partition predicate or lower the scanned columns → do not raise `maximum_bytes_billed` to make the job pass |
+| RB-12 Transaction-status API down | breaker open on the status client | confirm payment responses are `PENDING_UNKNOWN` with `shouldRetry=false` → do not disable the gate to "restore retry" → restore the client → spot-check new rows |
 
 ---
 
@@ -1525,6 +1597,9 @@ Acceptance criteria per FR are derived from HLD §7 and tracked in the test mana
 | T-TKT-01 | We're creating a support ticket for your issue. We'll notify you once resolved. | — | — |
 | T-TKT-02 | We have created a ticket for your issue. Reference ID: {{.TicketRef}}. We will keep you updated. | — | — |
 | T-BAN-01 | Incident ongoing — we are working on it. Please try after some time. | — | — |
+| T-OK-01 | Your payment was successful. | — | ["View receipt"] |
+| T-PEND-01 | We are still confirming this payment. Please do not pay again. | — | ["Check status"] |
+| T-REV-01 | This payment was reversed. | — | — |
 
 ## Appendix C — Sample internal → safe sanitizer fixtures (for tests)
 

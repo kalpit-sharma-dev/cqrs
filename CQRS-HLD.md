@@ -6,7 +6,7 @@
 | Field | Value |
 |---|---|
 | Document | CQRS High-Level Design (HLD) |
-| Version | 1.1 |
+| Version | 1.2 |
 | Status | Draft for architecture review |
 | Date | 22 October 2026 |
 | Classification | Internal |
@@ -32,6 +32,7 @@
 | 0.1 | 22 Oct 2026 | Architecture | First consolidated draft from the CQRS AI Agent draft, Drishti→CQRS safe-pipeline notes, RCA trigger logic, resolution-flow cases, poster slides and proposal deck |
 | 1.0 | 22 Oct 2026 | Architecture | Review-ready HLD; aligned with TJSA blueprint v2.4 conventions (Go platform, CQRS Query/Command planes, GCP estate) |
 | 1.1 | 22 Oct 2026 | Architecture | Production cost chapter: Neev AI Models token economics, application-log controls, and Cloud Audit **Data Access** log policy for 1.5 crore daily logins (§10.16, §13.2, §20). LLD v1.1 is the implementation of this chapter |
+| 1.2 | 22 Oct 2026 | Architecture | Payment-status gate before any retry advice; immutable customer statement; grievance clock; locale fallback; contact-centre read of the frozen statement; DPDP erasure vs CERT-In retention; RACI (§5.7, §11.7, §16.1, DD-17, DD-18) |
 
 ### 0.2 Approvals (to be completed)
 
@@ -192,7 +193,7 @@ Customers who hit a failure in MB/NB today receive a generic "Something went wro
 | G3 | Automatic, correct ticketing | ≥ 95 % of unknown/severe technical failures ticketed automatically with correct category; duplicate-ticket rate < 2 % |
 | G4 | Reduced complaints and support load | 25–40 % reduction in failure-related complaints and L1 calls for in-scope modules |
 | G5 | Latency | P95 ≤ 1.5 s functional, ≤ 2.5 s known technical, ≤ 6 s with sanitised RCA, ≤ 8 s with ticket creation; otherwise async completion |
-| G6 | Cost | RCA runs only on triggers; BigQuery/Cloud Logging spend for CQRS 80–95 % below always-on RCA baseline; log ingestion reduced 50–60 % via exclusions |
+| G6 | Cost | RCA runs only on triggers; BigQuery/Cloud Logging spend for CQRS 80–95 % below always-on RCA baseline; log ingestion reduced 50–60 % via exclusions; Neev called on ≤ 5 % of CQRS requests; workload Data Access ingestion inside the daily GB ceiling (§20) |
 | G7 | Availability | 99.95 % monthly for the Query plane; graceful degradation to safe generic messaging when any dependency is down |
 
 ### 5.4 User journey scenarios (FACT, R-09)
@@ -203,6 +204,20 @@ Customers who hit a failure in MB/NB today receive a generic "Something went wro
 | B. Non-logged-in user (NLI) | Guided troubleshooting and contextual query handling for unauthenticated users, with optional transition to the logged-in flow for deeper resolution | **Future scope** |
 
 Example customer queries: "My payment failed", "NEFT not working", "App error: Something went wrong", "Recharge is not successful", transaction failure, service error, feature not working, general query, raise a complaint.
+
+### 5.7 Operating model (RACI)
+
+| Activity | Accountable | Responsible | Consulted |
+|---|---|---|---|
+| Safe-message catalogue and deep-link allow-list | Product (MB/NB) | CQRS | Compliance, Contact centre, Payments |
+| Payment-status meaning and "do not pay again" copy | Head of Payments | CQRS | Product, Compliance |
+| Sanitizer contract | Drishti and CQRS jointly | Drishti (implementation), CQRS (consumer tests) | Security |
+| Grievance TAT value and complaint taxonomy | Compliance | CRM (case), CQRS (clock and linkage) | Service Management |
+| Neev price card and daily INR ceilings | FinOps | CQRS | AI platform, Security |
+| Data Access audit exemptions | CISO | CQRS, FinOps | Drishti |
+| Kill switch in production | CQRS on-call | CQRS on-call | Security, Product |
+
+Informed on all of the above: Production Engineering, Contact centre operations, ServiceNow owners. Variant 2 (admin-portal copilot) stays on the roadmap; v1 gives the contact centre a read of the frozen customer statement only (§11.8).
 
 ### 5.5 Solution variants (FACT, R-09)
 
@@ -263,6 +278,8 @@ The original proposal deck (R-09) showed an in-app post-login AI agent calling E
 | DD-14 | **Pub/Sub for async work (ticket creation, learning, projections) with transactional outbox** | Reliability at 100k rps, decoupling | Synchronous ticket creation on the hot path |
 | DD-15 | **Neev is not on the default path.** Catalogue, rules, fingerprints and an in-process classifier resolve the request. Neev is a fallback for low-confidence free text and an optional paraphrase, both cacheable, both hard-capped, both able to shed to templates when the daily token budget is exhausted | Token spend must stay a small fraction of CQRS cost at 1.5 crore daily logins. A generative call per request, or a retry loop, does not | A frontier/reasoning model inside the ReAct loop; prompt logging; unbounded output tokens |
 | DD-16 | **Production Data Access audit logs (`DATA_READ`) are disabled for CQRS workload identities.** Admin Activity logs stay on. A narrow human/break-glass data-access sink is the only billed audit of reads | At this volume, `DATA_READ` on Cloud SQL, BigQuery, Secret Manager, KMS or Neev logs every read and can exceed the cost of the read itself. GCP bills each log a sink stores | Enabling project-wide Data Access logs "for compliance" and copying them into BigQuery |
+| DD-17 | **On payment modules, CQRS reads transaction status before it advises the customer.** `shouldRetry=true` is legal for a payment only when status is NOT_DEBITED. SUCCESS, REVERSED, PENDING/UNKNOWN, and a status-API failure all force `shouldRetry=false`. Non-payment modules are unaffected | A UI error after UPI/IMPS/NEFT submit often means the debit is done or still in doubt. Telling the customer to pay again creates a second debit | Classifying the error string alone and attaching the catalogue retry sentence |
+| DD-18 | **The sentence shown to the customer is immutable.** Template rollback, paraphrase and later catalogue edits do not rewrite it. "Raise a complaint" starts a grievance clock that dedup does not reset | Ombudsman and contact-centre disputes are about what the customer was told, at what time | Storing only the current template and re-rendering it later |
 
 ---
 
@@ -292,6 +309,10 @@ Full acceptance criteria live in the LLD test plan; IDs are used for traceabilit
 | FR-16 | HITL queue for ticket verification and message-template approval | Must |
 | FR-17 | Multilingual customer messages (template-driven; English + Hindi in v1, others by configuration) | Should |
 | FR-18 | Admin: manage error catalogue, templates, rules, forbidden terms, feature flags, kill switch | Must |
+| FR-19 | On payment modules, read transaction status before advice. Succeeded → say so. Not debited → normal path. Pending, unknown, reversed, or status API down → do not advise a second payment | Must |
+| FR-20 | Persist the exact customer sentence, template id, template version and locale at show-time. Do not rewrite it. Expose it to CRM for the contact centre | Must |
+| FR-21 | "Raise a complaint" starts the grievance clock configured by Compliance. Dedup returns the original case and does not reset the clock | Must |
+| FR-22 | Locale fallback to an approved template. A module is not enabled for a locale until that locale's templates are approved. Every resolution offers a path to a human | Must |
 
 ### 7.2 Non-functional requirements
 
@@ -308,7 +329,7 @@ Full acceptance criteria live in the LLD test plan; IDs are used for traceabilit
 | NFR-09 | DR | RPO ≤ 5 min, RTO ≤ 30 min; active-passive across asia-south1 / asia-south2 |
 | NFR-10 | Auditability | Every decision and message reproducible from audit log for 180 days online (CERT-In), archive per policy |
 | NFR-11 | Explainability | Each response carries decision trace (category, rule/fingerprint/RCA source, template ID, confidence) in internal audit, not to customer |
-| NFR-12 | Accessibility & language | Messages meet app accessibility standards; templates localised |
+| NFR-12 | Accessibility & language | Native text (not an image of text); labels from the channel design system; locale fallback never shows a template key or an unapproved translation (§11.9) |
 
 ---
 
@@ -767,7 +788,52 @@ Understand (intent, channel, issue date, issue type) → Plan (choose next best 
 - **Async RCA:** if the sanitised RCA is not available within the sync budget, CQRS returns `202` with a provisional safe message ("We're checking this for you") and completes via push notification / polling of `GET /v1/cqrs/q/resolutions/{id}`.
 - **Drishti unavailable:** category-level generic message; ticket decision falls back to frequency + health summaries; incident raised internally.
 - **CRM/SNOW unavailable:** customer receives a provisional reference (`CQR-…`) from the outbox; real IDs are back-filled and notified.
-- **Kill switch:** CQRS responds with the standard app error and complaint link.
+- **Kill switch:** CQRS responds with the standard app error and a working "Raise a complaint" link. The kill switch does not remove the path to a human.
+
+### 11.7 Payment status before advice (DD-17)
+
+Payment modules are UPI, IMPS, NEFT, RTGS, fund transfer, cards and bill pay. For these, `cqrs-resolution` calls the existing MB/NB **transaction-status API** (read-only) before the response composer runs. CQRS does not post a payment, reverse a payment, or read core banking directly.
+
+```mermaid
+flowchart LR
+    A["Payment-module request"] --> B["Transaction-status API"]
+    B --> C{"Money movement"}
+    C -->|Succeeded| D["Tell the customer it succeeded · no retry · no RCA · no ticket"]
+    C -->|Not debited| E["Catalogue / rules / RCA path · retry only if the template says so"]
+    C -->|Reversed| F["Tell the customer it was reversed · no second payment"]
+    C -->|Pending, unknown, or status API down| G["Do not pay again · check status · shouldRetry false"]
+```
+
+| Status | Customer action | `shouldRetry` | RCA |
+|---|---|---|---|
+| `SUCCEEDED` | Show success and a receipt deep link, even when the app painted an error | false | No |
+| `NOT_DEBITED` | Normal functional or technical resolution | From the approved template | Per §12 |
+| `REVERSED` | Say the amount was reversed or is being reversed | false | No, unless the customer then raises a complaint |
+| `PENDING_UNKNOWN` | "We are still confirming this payment. Please do not pay again." Deep link opens status, not a new payment | false | No |
+| Status API timeout or error | Same as `PENDING_UNKNOWN` | false | No |
+
+A pending or unknown result **overrides** a partner-bank or technical template that would otherwise say "retry". Neev paraphrase is skipped for these four non-`NOT_DEBITED` states so a model cannot reintroduce a second-payment instruction. The safe action code is `CHECK_STATUS` or `VIEW_RECEIPT` or `NONE`, never `PAY_AGAIN`.
+
+Non-payment modules (login, general FAQ) skip this call. `moneyMovement` is `NOT_A_PAYMENT`.
+
+### 11.8 Frozen statement and grievance clock (DD-18)
+
+The response that left the composer is stored on `resolution_result` and is what the app, the poll API, the push and the CRM case all show. A later template edit or rollback changes the next customer, not this one. The database rejects an update of `customer_message`, `template_id`, `template_version` and `advice_locale`.
+
+CRM and the contact-centre desktop call `GET /internal/v1/cqrs/statements/{crmReference}` (SSO, role `agent`). The payload is the frozen sentence, locale, time shown, category, template id and ticket status. It does not include the decision trace, the Safe RCA object, or service names. This is the v1 agent view. Variant 2 (draft replies, knowledge search) remains roadmap.
+
+"Raise a complaint" sets `complaint_opened_at` once. Dedup, parent-incident linking and a second tap return that case. The TAT due time is `complaint_opened_at + GRIEVANCE_TAT`, and the duration is configuration owned by Compliance, not a constant in code.
+
+### 11.9 Locale, accessibility and a path to a human (FR-22, NFR-12)
+
+| Rule | Behaviour |
+|---|---|
+| Locale | Requested locale if an **approved** template exists; otherwise `en-IN`. A missing translation never renders the template key or an empty string |
+| Enablement | `cqrs.enabled` for a module × channel × locale stays off until every active template for that module has an approved row in that locale |
+| Paraphrase | Tier G may rephrase an approved sentence in the same locale. It may not translate |
+| Accessibility | The SDK renders the message as native text in the channel design system (dynamic type, screen-reader label, contrast). It does not rasterise the sentence into an image |
+| Human path | Every completed, async, degraded and kill-switch response includes "This didn't help / Raise a complaint" |
+| Offline app | The SDK shows the last cached banner if it has one. On a payment module with no network after submit, the local string is the pending copy ("do not pay again"), not a retry |
 
 ---
 
@@ -1099,6 +1165,17 @@ flowchart LR
 | RBI FREE-AI / responsible AI | Explainable decisions (deterministic trace), human oversight (HITL, kill switch), fairness monitoring of outcomes by segment, customer can always reach a human ("Raise a complaint") |
 | Compliance statements from source (FACT R-03) | No raw logs processed by CQRS; all internal details removed; fully customer-safe |
 
+### 16.1 Erasure, legal hold and the frozen statement
+
+| Request | What CQRS does |
+|---|---|
+| Data-principal erasure (DPDP), executed by the bank's existing erasure process | Delete or irreversibly tokenise direct identifiers in `resolution_request` (device payload, masked free text) for that customer hash. The frozen customer sentence stays for the CERT-In window because it is the bank's record of what was communicated |
+| CERT-In 180 days | Audit and the frozen statement remain in India for 180 days, then follow the archive policy in §13.5 |
+| Template rollback | Does not rewrite sentences already shown (§11.8) |
+| Hold for a dispute or regulator request | `legal_hold` on the resolution blocks the erasure job until Compliance clears it |
+
+CQRS does not run its own erasure portal. It exposes an internal, audited erasure API that the bank's existing data-principal workflow calls.
+
 ---
 
 ## 17. Non-functional architecture
@@ -1107,7 +1184,7 @@ flowchart LR
 
 - Stateless services; horizontal autoscaling (HPA on RPS/CPU/latency); Redis for session/cache; **high QPS (100k+/s)** design target for the Query plane; async job processing for writes.
 - CQRS must be **thin, stateless, API-driven, ultra-fast, highly cached, GCP-optimised, retain zero customer logs, and support high concurrency**; Drishti is heavy, log-intensive and analytical — suitable for the backend, not for the customer API. Therefore CQRS sits in front, Drishti sits behind, CQRS uses sanitised outputs only.
-- Capacity model (ASSUMPTION, Phase 0 to validate): 1.5 crore logins/day; failure + help-tap rate 1–3 % → 1.5–4.5 lakh resolutions/day baseline; outage bursts up to 100k rps absorbed by banner + cache; ~70 % of requests terminate at functional/known paths with no RCA.
+- Capacity model uses the same design point as §20.2: 1.5 crore logins/day; **2–5 %** of logins become a CQRS request; size and cost for the high end (**7.5 lakh resolutions/day**). Outage bursts up to 100k rps are absorbed by the banner and cache and do not call Neev or the transaction-status API per request once the banner is active. About 70 % of ordinary requests end on the functional or known path with no RCA. Phase 0 confirms the 2–5 % band.
 
 ### 17.2 Performance budgets (P95)
 
@@ -1474,7 +1551,9 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 | R2 | Drishti latency/outage | Degraded explanations | Gate + caches + category fallbacks + async |
 | R3 | Ticket storms during outage | CRM/SNOW overload | Banner collapse, dedup, parent incident linking |
 | R4 | Wrong classification (functional vs technical) | Customer confusion | Deterministic catalogue first, confidence thresholds, HITL, feedback loop |
-| R5 | Cost overrun on BigQuery/Logging | Budget | Trigger gate, guardrails, budget alerts, FinOps review |
+| R5 | Cost overrun (BigQuery, Logging, Data Access logs, Neev tokens) | Budget | §20 controls, automatic Neev shed, Data Access ceiling, FinOps review |
+| R11 | Customer pays twice because the UI errored after a successful or pending debit | Financial loss, complaints | DD-17: status read first; pending and status-API failure force "do not pay again" |
+| R12 | Dispute about what the customer was told | Regulatory | DD-18: frozen statement, grievance clock not reset by dedup |
 | R6 | LLM hallucination | Wrong advice | Template-first, schema validation, no free generation for technical categories |
 | R7 | Abuse / scripted traffic | Cost, DoS | Rate limits, fraud guard, device binding |
 | R8 | Correlation ID missing from legacy flows | RCA impossible | Mandatory at SDK; backend propagation audit in Phase 0 |
@@ -1489,7 +1568,7 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 
 **Dependencies:** Drishti team (Safe API, fingerprints, summary tables); MB/NB app teams (SDK integration, failure-event hooks, consent UI); CRM & ServiceNow owners (adapters, categories, assignment groups); Security (reviews, DLP rules); Compliance/DPO (retention, consent); FinOps (budgets).
 
-**Open questions:** final taxonomy of safe categories and message catalogue sign-off; thresholds per module (default 5 failures/2 min); HITL staffing and SLAs; languages for v1 beyond English/Hindi; whether NLI journey can reuse the catalogue without customer context; SLA for partner-bank status feeds.
+**Open questions:** final taxonomy of safe categories and message catalogue sign-off; thresholds per module (default 5 failures/2 min); HITL staffing and SLAs; languages for v1 beyond English/Hindi; whether NLI journey can reuse the catalogue without customer context; SLA for partner-bank status feeds; the Compliance-owned grievance TAT duration; the payment-status API's exact enum for deemed/pending UPI.
 
 ---
 
@@ -1497,7 +1576,7 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| 0 — Foundation | Correlation-ID audit; error catalogue & safe-message catalogue v1; Safe API contract + stub; summary tables; gateway, intake, intent, explain (templates only); SDK in MB for UPI; HITL console skeleton; Neev stub; Data Access exemptions; log-sink exclusions; token-budget service | Leak tests green; P95 budgets met in pre-prod; catalogue approved; load test shows zero calls to production Neev; data-access ingestion within the ceiling |
+| 0 — Foundation | Correlation-ID audit; error catalogue & safe-message catalogue v1; Safe API contract + stub; summary tables; gateway, intake, intent, explain (templates only); SDK in MB for UPI; HITL console skeleton; Neev stub; Data Access exemptions; log-sink exclusions; token-budget service; transaction-status client with the DD-17 matrix | Leak tests green; P95 budgets met in pre-prod; catalogue approved; load test shows zero calls to production Neev; data-access ingestion within the ceiling; pending/unknown/status-down cases never set `shouldRetry` |
 | 1 — Functional + known technical | Business-rules client; fingerprint lookups; known-technical guidance; banner; feedback; NB SDK | ≥ 70 % functional self-resolution in pilot cohort; 0 leaks |
 | 2 — Sanitised RCA + ticketing | RCA gate; Drishti Safe API live; CRM + SNOW orchestration with HITL; async path; dedup | Ticket accuracy ≥ 95 %; RCA bytes billed and Neev INR inside the daily ceilings |
 | 3 — Learning + scale-out | Learning service; pattern promotion; multilingual; all modules; DR drill; Operations insights | SLOs met at full traffic; DR RTO/RPO proven |
@@ -1518,13 +1597,16 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 | FR-09–FR-12 | cqrs-ticket, CRM/SNOW adapters, banner | 10.11, 14.2–14.3 |
 | FR-13, FR-14 | cqrs-learning, cqrs-knowledge | 10.12–10.13 |
 | FR-15, FR-16, FR-18 | cqrs-admin, HITL | 10.14, 21.3 |
-| FR-17 | templates/localisation | 10.9 |
+| FR-17, FR-22 | templates, locale fallback, human path | 10.9, 11.9 |
+| FR-19 | transaction-status client, response composer | 11.7 |
+| FR-20, FR-21 | frozen statement, CRM read, grievance clock | 11.8, 16.1 |
 | NFR-01–NFR-04 | stateless services, Redis, HPA, async | 17 |
 | NFR-05, NFR-06 | security zones, sanitizer, residency | 15, 16 |
 | NFR-07 | cost controls, Neev token ladder, Data Access policy | 10.16, 13.2, 20 |
 | NFR-08 | observability | 18 |
 | NFR-09 | DR topology | 17.4, 19 |
-| NFR-10, NFR-11 | audit, decision trace | 15.2, 21 |
+| NFR-10, NFR-11 | audit, decision trace, frozen statement | 15.2, 11.8, 21 |
+| NFR-12 | locale fallback, SDK text rendering | 11.9 |
 
 ---
 
@@ -1545,7 +1627,12 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 | SYSTEM_UNSTABLE / PROCESSING_DELAY | "We are facing delays in processing transactions." | "Try again after a few minutes." | Yes |
 | SYSTEM_UNAVAILABLE / INTERNAL_ISSUE | "Something went wrong on our end." / "We're fixing an issue on our systems." | "Please try again shortly." | Yes |
 | SYSTEM_UNAVAILABLE / OUTAGE | "System is temporarily unavailable." (banner: "Incident ongoing — we are working on it.") | "Please try after some time." | Parent incident |
+| MONEY / SUCCEEDED | "Your payment was successful." | None. Open the receipt. | No |
+| MONEY / PENDING_UNKNOWN | "We are still confirming this payment. Please do not pay again." | Open payment status. Do not start a new payment. | No, unless the customer raises a complaint |
+| MONEY / REVERSED | "This payment was reversed." | None. | No |
 | UNKNOWN_TECHNICAL / GENERIC | "We're creating a support ticket for your issue. We'll notify you once resolved." | — | Yes |
+
+Retry sentences elsewhere in this catalogue apply only when `moneyMovement=NOT_DEBITED`. Pending, unknown and status-API failure use `MONEY / PENDING_UNKNOWN`.
 
 ## Appendix B — Forbidden terms (never in customer output or tickets)
 
