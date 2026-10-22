@@ -776,7 +776,7 @@ Example final outputs: Functional — "Your balance is insufficient for this tra
 |---|---|
 | Functional issue | Explain clearly what went wrong; provide the fix (add funds, update KYC, wait for cooling period, correct UPI handle) |
 | Technical issue (unknown / severe) | Auto-raise CRM + ServiceNow ticket; return reference |
-| Intermittent | Ask the customer to retry with specific steps and a retry-after window |
+| Intermittent | Ask the customer to retry with specific steps and a retry-after window, only when money movement is `NOT_DEBITED` or the module is not a payment (§11.7) |
 | System down | Show "Incident ongoing" banner; suppress duplicate tickets; auto SNOW critical alert |
 
 ### 11.5 Agentic flow (R-09, "Prospective flow — CQR agentic flow")
