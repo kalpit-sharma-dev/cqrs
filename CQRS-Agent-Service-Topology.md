@@ -1,5 +1,7 @@
 # CQRS agent — production service topology
 
+> **Superseded for the service count.** The 28 October 2026 design review with Aditi and team fixed the shape as front end → orchestration → agent → MCP → tools, as its own application aligned to the AI Banking MCP-agent pattern. The deployable list to build is in `CQRS-MCP-Microservice-Architecture.md`. This note remains as the earlier cost argument for not turning every poster box into a process. Where the two differ, the 28 October document wins.
+
 **Decision record.** What the CQRS team deploys on GCP, and how each hop communicates. Written against the HDFC agentic poster, the issue-resolution flow, and the constraint that an Agent Orchestrator calls this agent over A2A.
 
 | Field | Value |
