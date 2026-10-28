@@ -125,25 +125,27 @@ The agent has **no database credentials**, **no Drishti credentials**, and **no 
 
 ---
 
-## 3. Diagram — who calls whom
+## 3. Diagram — entire flow, every workload
+
+Every phase-1 workload is on this diagram, plus `cqrs-notify` for release 2. The agent’s only outbound arrow is to `cqrs-mcp`. Neev is reached only from `cqrs-model-gateway`.
 
 ```mermaid
 flowchart TB
-  subgraph P1["Phase 1 callers"]
-    CRM["CRM"]
-  end
-  subgraph P2["Phase 2 callers"]
-    UI["Custom UI"]
-    AOS["AI Banking orchestrator"]
+  subgraph CALLERS["Callers"]
+    CRM["CRM release 1"]
+    UI["Custom UI release 2"]
+    SDK["CQR Assistant SDK release 2"]
+    AOS["AI Banking orchestrator release 2"]
   end
 
-  API["cqrs-api"]
-  ORCH["cqrs-orchestrator"]
-  AG["cqrs-agent"]
-  MCP["cqrs-mcp"]
+  subgraph EDGE["CQR front of the chain"]
+    API["cqrs-api"]
+    ORCH["cqrs-orchestrator"]
+    AG["cqrs-agent"]
+    MCP["cqrs-mcp"]
+  end
 
-  subgraph TOOLS["Tool services"]
-    direction LR
+  subgraph TOOLS["MCP tool services"]
     INT["cqrs-intent"]
     CTX["cqrs-context"]
     KN["cqrs-knowledge"]
@@ -151,37 +153,96 @@ flowchart TB
     HL["cqrs-health"]
     DEC["cqrs-decision"]
     GD["cqrs-guidance"]
+    MGW["cqrs-model-gateway"]
     TK["cqrs-tickets"]
   end
 
-  MGW["cqrs-model-gateway"]
+  subgraph OFF["Off the request deadline"]
+    LEARN["cqrs-learning"]
+    PROJ["cqrs-projections"]
+    IDX["cqrs-indexer"]
+    ADMIN["cqrs-admin"]
+    NTF["cqrs-notify release 2"]
+  end
 
-  subgraph DATA["State and platforms"]
-    PG[("Cloud SQL Postgres + pgvector")]
-    RD[("Memorystore")]
-    NEEV["NEEV governance APIs"]
+  subgraph DATA["CQR state"]
+    PG[("Cloud SQL Postgres and pgvector")]
+    RD[("Memorystore Redis")]
+    PS["Pub/Sub"]
+    BQ[("BigQuery summary tables")]
+  end
+
+  subgraph PLAT["Platforms CQR calls"]
+    NEEV["Neev governance API"]
     DRI["Drishti Safe API"]
-    CORE["Status, rules, Finacle reads"]
+    CORE["Status, rules, and Finacle reads"]
+    SNOW["ServiceNow"]
+    NOTE["Bank notification API"]
   end
 
   CRM -->|"REST"| API
   UI -->|"REST"| API
+  SDK -->|"REST"| API
   AOS ==>|"A2A mTLS"| ORCH
   API -->|"gRPC"| ORCH
   ORCH -->|"gRPC"| AG
+  ORCH --> PG
   AG -->|"MCP"| MCP
-  MCP --> INT & CTX & KN & EV & HL & DEC & GD & TK & MGW
+
+  MCP --> INT
+  MCP --> CTX
+  MCP --> KN
+  MCP --> EV
+  MCP --> HL
+  MCP --> DEC
+  MCP --> GD
+  MCP --> MGW
+  MCP --> TK
+
+  INT --> MGW
+  INT --> RD
+  GD --> MGW
+  IDX --> MGW
   MGW --> NEEV
-  KN --> PG
-  DEC --> PG
-  HL --> RD
-  EV --> DRI
+
   CTX --> CORE
   DEC --> CORE
-  TK --> CRM
+  DEC --> PG
+  KN --> PG
+  EV --> DRI
+  HL --> RD
+  GD --> PG
+  TK --> PG
+  TK -.-> PS
+  TK -.-> CRM
+  TK -.-> SNOW
+
+  PS -.-> LEARN
+  PS -.-> TK
+  PS -.-> NTF
+  LEARN --> PG
+  PROJ --> BQ
+  PROJ --> PG
+  PROJ --> RD
+  IDX --> PG
+  ADMIN --> PG
+  ADMIN --> RD
+  NTF -.-> NOTE
 ```
 
-Solid arrows are synchronous. The thick arrow is A2A. Ticket creation is accepted synchronously as an outbox row and delivered asynchronously, so CRM latency does not sit inside the answer.
+Solid arrows are synchronous. Dotted arrows are async. The thick arrow is A2A and exists only in release 2.
+
+| On the diagram | How it sits in the flow |
+|---|---|
+| `cqrs-api`, `cqrs-orchestrator`, `cqrs-agent`, `cqrs-mcp` | Every request. The agent calls nothing except MCP. |
+| `cqrs-intent`, `cqrs-context`, `cqrs-knowledge`, `cqrs-health`, `cqrs-decision`, `cqrs-guidance` | First parallel wave, then decide, then render. |
+| `cqrs-evidence` | Only after `cqrs-decision` returns `run=true`. FPN selects Mobile Banking or Net Banking. |
+| `cqrs-model-gateway` | Only Neev caller. Intent, guidance, and the indexer reach it. The agent does not. |
+| `cqrs-tickets` | Outbox on the request. CRM and ServiceNow delivery is async. |
+| `cqrs-learning`, `cqrs-projections`, `cqrs-indexer`, `cqrs-admin` | Not on the CRM deadline. |
+| `cqrs-notify` | Release 2. Push and SMS. Dark in the CRM release. |
+
+`cqrs-decision` contains the RCA gate and the rules adapter. They are not extra services. CQR does not call the FD, RD, deposits, fund transfer, statement, home loan, or credit card agents. An origination intent returns `OUT_OF_SCOPE` to the AI Banking orchestrator.
 
 ---
 
