@@ -1,12 +1,12 @@
 # CQRS agent — production service topology
 
-> **Superseded for the service count.** The 28 October 2026 design review with Aditi and team fixed the shape as front end → orchestration → agent → MCP → tools, as its own application aligned to the AI Banking MCP-agent pattern. The deployable list to build is in `CQRS-MCP-Microservice-Architecture.md`. This note remains as the earlier cost argument for not turning every poster box into a process. Where the two differ, the 28 October document wins.
+> **Deploy shape withdrawn.** The 28 October 2026 review fixed the shape as front end → orchestration → agent → MCP → tools. “Four workloads” and “do not add MCP” in this note are no longer the build list. The map is `CQRS-MCP-Microservice-Architecture.md`. Decisions DD-01 to DD-18 in `CQRS-HLD.md`, the LLD contracts, and the cost and estate boundaries in this note still bind.
 
 **Decision record.** What the CQRS team deploys on GCP, and how each hop communicates. Written against the HDFC agentic poster, the issue-resolution flow, and the constraint that an Agent Orchestrator calls this agent over A2A.
 
 | Field | Value |
 |---|---|
-| Status | Binding for implementation unless architecture review overturns it |
+| Status | Estate boundary and cost controls still bind. The deploy count does not. |
 | Language | Go |
 | Data | Cloud SQL for PostgreSQL with pgvector. Memorystore Redis. |
 | Models | NEEV chat API and NEEV embedding API only. Governance and cost sit in NEEV, above the model. CQRS does not host a model. |
@@ -233,7 +233,7 @@ Each phase is callable by the orchestrator. Later phases must not add a service 
 
 | Decision | Choice | Rejected |
 |---|---|---|
-| How many services CQRS deploys | 4 workloads | One deployment per poster box. A single binary that also runs admin and CRM retries |
+| How many services CQRS deploys | 4 workloads. **Withdrawn 28 Oct.** The build list is 17 phase-1 workloads in `CQRS-MCP-Microservice-Architecture.md` | One deployment per poster box. A single binary that also runs admin and CRM retries |
 | How the orchestrator reaches CQRS | A2A, mTLS, one skill | MCP, a public REST API, gRPC exposed to channels |
 | How packages talk | In-process | A2A or MCP inside the agent |
 | How models are called | NEEV chat and embedding APIs, governance endpoint | A CQRS-owned model gateway, Vertex from this agent, embeddings on the request |

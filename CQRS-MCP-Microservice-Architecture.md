@@ -14,31 +14,86 @@
 | Logs | Mobile Banking and Net Banking through **one** MCP tool. The tool’s backend is Drishti. |
 | Scale baseline | 5.5 crore customers, 1.5 crore daily logins. CQR is invoked for issues that CRM or the orchestrator route here, not for every login. “10 million daily journeys” is a platform figure, not a CQR request rate. |
 
-This document replaces the earlier “four workloads, no MCP” deploy count. The meeting fixed the chain: **front end → orchestration → agent → MCP → tools and databases.**
+The 28 October meeting fixed the chain: **front end → orchestration → agent → MCP → tools and databases.** It does not replace `CQRS-HLD.md` or `CQRS-LLD.md`. Those stay the product and contract documents. This file is the deploy map from those documents onto the chain the meeting agreed.
+
+---
+
+## 0. Documents on this branch, and what still binds
+
+The first draft of this file was written from the meeting notes. It had not been checked, line by line, against the documents already on the branch. This revision is that check.
+
+| Document | What this file takes from it |
+|---|---|
+| `CQRS-HLD.md` | Binding product design. Principles P1–P10. Decisions DD-01 to DD-18. RCA gate C1–C7 and suppressors F1–F7. Cases A–D. Payment rule DD-17. Frozen sentence and grievance clock DD-18. Query and command planes. P95 budgets in §17.2. Cost model in §20, including the Neev ladder and `DATA_READ` off. Capability phases in §24. |
+| `CQRS-LLD.md` | APIs, DDL, Redis keys, Pub/Sub events, state machines, Go module layout, forbidden-term tests. The process list in LLD §2 is remapped in the table below. The behaviour of each component stays. |
+| `CQRS-E2E-Architecture.md` | Data contracts, trust boundaries, walkthroughs, threat model. §13.3 abuse controls stay: step cap, no tool calls the parent, ownership check, schema-or-discard. |
+| `CQRS-Resolution-Flow.md` | The ten poster stages. Each stage has an owner in the map below. |
+| `HDFC-CQRS-Agentic-Architecture.md` | Poster transcription. Entry gateway, bank orchestrator, FD, RD, deposits, fund transfer, statement, NEEV, and the GCP boxes are estate context. CQR does not build them. |
+| `CQRS-Agent-Service-Topology.md` | Estate boundary and cost controls. The “four workloads” and “do not add MCP” lines are withdrawn. |
+| `TJSA-Golang-Implementation-Plan.md` and `Autonomous-Banking-AI-Agent-BRD-PRD-HLD-LLD-Blueprint.md` | Wider autonomous-banking plan (different volume, an action registry, a graph store). Background only. CQR v1 still does not write to core banking. That plan is not a second CQR service list. |
+| `README.md` | Repository title. No design content. |
+| `WhatsApp Image 2026-10-22 at 3.34.18 PM (1).pdf` | Source image already transcribed into the HLD and the resolution-flow note. |
+
+Two earlier lines are withdrawn because the meeting decided otherwise:
+
+| Earlier line | Where | What stands now |
+|---|---|---|
+| MCP is not on the customer path. A2A is not used. | E2E §13.2 | Inside CQR the agent calls one MCP server. Phase 2, the existing AI Banking orchestrator calls `cqrs-orchestrator` over A2A. Tool discovery at runtime is still forbidden (DD-06). |
+| Four workloads, packages in one process, no MCP. | Topology §1 and §3.2 | The meeting asked for independently deployable services on this chain. Safety rules from the HLD are not collapsed away to pay for that. |
+
+### 0.1 Where each existing component goes
+
+| Already specified | Deployable in this file | What must not be lost |
+|---|---|---|
+| `cqrs-gateway` | `cqrs-api` | `/v1/cqrs/q/**` and `/v1/cqrs/c/**` (DD-04). Masking, rate limit, correlation id required. Device risk and bot scoring stay on the bank edge. |
+| `cqrs-intake` | `cqrs-orchestrator` | Persist masked request, dedup, F7 cache short-circuit. |
+| `cqrs-intent` | `cqrs-intent` | Catalogue, then rules, then fingerprint, then in-process classifier, then Neev. Neev is reached only through `cqrs-model-gateway`. |
+| Context and transaction status | `cqrs-context` | Ownership check. DD-17 status read before any payment advice. |
+| `cqrs-resolution` | `cqrs-orchestrator` plus `cqrs-agent` | Bounded loop. **Three iterations**, parallel tools inside one iteration. The loop calls tools. It does not call Neev on each iteration. |
+| MCP, required by the meeting | `cqrs-mcp` | Fixed tool list from HLD §10.5. The agent cannot add a tool. |
+| `cqrs-rca-gate` | Code and tests inside `cqrs-decision` | C1–C7 and F1–F7. A 20 ms gate is not its own network hop. |
+| `cqrs-rules` | Adapter inside `cqrs-decision` | Existing MB/NB rules service. CQR does not copy the rule book. |
+| Safe RCA client | `cqrs-evidence` | One tool for Mobile Banking and Net Banking, selected by FPN. |
+| `drishti-safe-api` | Drishti, not a CQR deployment | DD-02. Sanitiser sits on the Drishti side. Fail closed on schema or forbidden-term failure. |
+| `cqrs-knowledge` | `cqrs-knowledge` | Sanitised chunks and fingerprints only. pgvector (DD-08). |
+| `cqrs-explain` | `cqrs-guidance` | Template first. Forbidden-term list. Locale fallback. Frozen sentence (DD-18). |
+| `model-gateway` | `cqrs-model-gateway` | DD-11 and DD-15. The only process with a Neev credential. |
+| `cqrs-ticket` | `cqrs-tickets` | DD-09, DD-10, DD-13, DD-14. Outbox, HITL queue, CRM and ServiceNow. |
+| `cqrs-learning` | `cqrs-learning` | Async. Unknown becomes known only after HITL approval. |
+| `cqrs-projection-workers` | `cqrs-projections` | The only BigQuery identity. Summary tables, partition prune, `maximum_bytes_billed`. Never raw logs. |
+| Embedding job | `cqrs-indexer` | Batch embed through the model gateway. Content hash. |
+| `cqrs-admin` | `cqrs-admin` | Catalogue, templates, flags, kill switch, banner, HITL console API. |
+| CQR Assistant SDK | Phase-2 client, not a service | MB and NB. HLD §10.1. |
+| Customer push / SMS | `cqrs-notify`, phase 2 | Off in the CRM-only release. |
 
 ---
 
 ## 1. What we will build, and what we will not
 
-The copied draft that says “13 services”, then “15 + 4 = 19”, then “13” again is not buildable as written. It rebuilds platforms the bank already has, and it states latency and rupee figures that were not measured. This HLD keeps the agreed chain and the independent scale, and it refuses those extras.
+The copied draft that says “13 services”, then “15 + 4 = 19”, then “13” again is not buildable as written. It rebuilds platforms the bank already has. The HLD and LLD already name the real components. Counted as deployables, after the meeting’s split of orchestrator, agent, and MCP, the build is:
 
 | Build | Count | What |
 |---|---|---|
-| Phase 1, CQR-owned | **14** | 13 services + 1 scheduled job |
-| Phase 2, add | **1** | Notification service |
-| **Phase 2 total** | **15** | |
+| Phase 1, CQR-owned | **17** | 15 services + the projection job + the embedding job |
+| Phase 2, add | **1** | `cqrs-notify` |
+| Phase 2 client, not a service | SDK | CQR Assistant in MB and NB |
+| **Phase 2 services** | **18** | |
 | MCP servers | **1** | One server, many tools. Not one server per tool. |
 | Agents inside CQR | **1** | `cqrs-agent`. FD, RD, deposits, fund transfer, statement, home loan, and credit card stay other applications. |
 
+An earlier pass of this note said 14. That count left out `cqrs-model-gateway`, `cqrs-learning`, and `cqrs-projections`, which the HLD and LLD already require. Seventeen is the corrected phase-1 number.
+
 | Do not build | Why |
 |---|---|
-| Bank Entry Gateway, Cloud Armor edge, device-risk engine | Channel and AI Banking platforms. Phase 1 does not enter from the public app. |
+| Bank Entry Gateway, Cloud Armor edge, device-risk engine | Channel and AI Banking platforms. Phase 1 does not enter from the public app. HLD §10.1 still has a CQR Assistant SDK for phase 2, behind that edge. |
 | Bank-wide Agent Orchestrator that routes FD, RD, loans, cards | AI Banking already dispatches those. Phase 2, that orchestrator calls **our** orchestrator over A2A. |
-| A second NEEV, a Vertex endpoint, or an “ML model serving” service | NEEV already serves chat and embeddings, with governance, quotas, and responsible-AI filters above the model. |
+| A second NEEV, a Vertex endpoint, or an “ML model serving” platform | NEEV already serves chat and embeddings. CQR does keep the thin `cqrs-model-gateway` from HLD §10.16, because that process is the only one allowed to hold the Neev credential (DD-11). |
 | A CQR IAM gateway | Istio, Workload Identity, and the bank IAM. |
-| A log-ingestion platform or a BigQuery client in the request path | Drishti already holds MB and NB logs. CQR asks Drishti for a **summary**, through one MCP tool. |
-| A separate “semantic search” service beside knowledge | pgvector is a query inside the knowledge service. A wrapper service adds a hop and no isolation benefit. |
-| Jira as the ticket system | CRM is the phase-1 system of engagement. ServiceNow is the ITSM side, same connector. |
+| A log-ingestion platform, or a BigQuery client on the request path | Drishti holds MB and NB logs. CQR calls the Drishti Safe API. `cqrs-projections` is the only CQR identity with BigQuery, and it reads summary tables only (HLD §10.15, DD-03). |
+| A separate “semantic search” service beside knowledge | pgvector is a query inside `cqrs-knowledge` (DD-08). |
+| A separate network service for the RCA gate | The gate is mandatory. It is code inside `cqrs-decision`, with the C1–C7 and F1–F7 tests from HLD §12. |
+| Jira as the ticket system | CRM is the phase-1 system of engagement. ServiceNow is the ITSM side, same connector (DD-09, DD-10). |
+| Core-banking writes | HLD §2.3 and the blueprint action registry. CQR proposes. It does not re-initiate a payment. |
 
 ---
 
@@ -69,7 +124,7 @@ Phase 2 adds
   cqrs-notify  (push / SMS only when a human channel is required)
 ```
 
-The agent has **no database credentials** and **no Drishti credentials**. It can only call MCP tools. MCP checks the tool against the intent and the caller, then calls the owning service. That is the AI Banking MCP-agent constraint, applied to a new application.
+The agent has **no database credentials**, **no Drishti credentials**, and **no Neev credentials**. It can only call MCP tools. MCP checks the tool against the case and then calls the owning service. Neev is called by `cqrs-model-gateway` only. That keeps the meeting’s MCP constraint and DD-11 together.
 
 ---
 
@@ -102,11 +157,13 @@ flowchart TB
     TK["cqrs-tickets"]
   end
 
+  MGW["cqrs-model-gateway"]
+
   subgraph DATA["State and platforms"]
     PG[("Cloud SQL Postgres + pgvector")]
     RD[("Memorystore")]
     NEEV["NEEV governance APIs"]
-    DRI["Drishti"]
+    DRI["Drishti Safe API"]
     CORE["Status, rules, Finacle reads"]
   end
 
@@ -116,12 +173,10 @@ flowchart TB
   API -->|"gRPC"| ORCH
   ORCH -->|"gRPC"| AG
   AG -->|"MCP"| MCP
-  MCP --> INT & CTX & KN & EV & HL & DEC & GD & TK
-  INT --> NEEV
-  GD --> NEEV
+  MCP --> INT & CTX & KN & EV & HL & DEC & GD & TK & MGW
+  MGW --> NEEV
   KN --> PG
   DEC --> PG
-  API --> PG
   HL --> RD
   EV --> DRI
   CTX --> CORE
@@ -141,33 +196,36 @@ Every row is a Go deployable unless noted. “Scale” is what drives HPA, not a
 
 | Service | Does | Does not | Listens | Calls | State | Scale on | If it fails |
 |---|---|---|---|---|---|---|---|
-| `cqrs-api` | CRM and, in phase 2, custom-UI contract. Authn, schema, FPN required (`MBR` or `NB`), idempotency key, audit id | Device risk, bot scoring, routing to FD or loans | REST `/v1/cqr` | Orchestrator gRPC | Stateless. Writes nothing except the access audit via orchestrator | Request rate, p90 | 503 to CRM. No partial ticket |
-| `cqrs-orchestrator` | Deadline, parallel tool plan, circuit breakers, joins results, persists the case | Free-text generation, SQL, Drishti | gRPC, and A2A in phase 2 | Agent gRPC, Postgres for the case row | Case and step state in Postgres | In-flight cases, p90 | Safe CRM text from the last committed step, or a held case |
+| `cqrs-api` | CRM now, custom UI and the SDK later. Authn, masking, rate limit, FPN required (`MBR` or `NB`), idempotency key | Device risk, bot scoring, routing to FD or loans | REST `/v1/cqrs/q/**` and `/v1/cqrs/c/**` | Orchestrator gRPC | Stateless | Request rate, p90 | 503. No partial ticket. Auth down rejects; it does not bypass |
+| `cqrs-orchestrator` | Intake plus workflow. Persist the masked request, dedup, F7 short-circuit, deadline, parallel plan, circuit breakers | Free-text generation, Drishti, Neev | gRPC, and A2A in phase 2 | Agent gRPC, Postgres for the case row | Case and step state in Postgres | In-flight cases, p90 | Safe text from the last committed step, or a held case |
 | `cqrs-admin` | Templates, catalogue, kill switch, tool allow-list | Customer traffic | Internal HTTPS, SSO | Postgres, Redis | Config | None. Min 2 | Last published config remains |
 
 ### 4.2 Agent and MCP
 
 | Service | Does | Does not | Listens | Calls | State | Scale on | If it fails |
 |---|---|---|---|---|---|---|---|
-| `cqrs-agent` | One resolution episode. Chooses tools, stops at the step cap, asks NEEV only through the MCP tool `neev.chat` | Direct SQL, direct Drishti, direct CRM, calling other bank agents | gRPC from orchestrator | MCP only | Stateless. Episode is the orchestrator’s row | In-flight episodes | Orchestrator returns the template for “we could not complete” and does not invent a cause |
-| `cqrs-mcp` | MCP server. Tool list, JSON schema, authz, timeout, audit of every tool call. Routes `get_log_summary` for both MB and NB | Business rules, embeddings, ticket policy | MCP Streamable HTTP, mTLS, mesh only | gRPC to tool owners | Stateless | Tool-call rate | Agent receives a tool error and must finish from the tools that succeeded |
+| `cqrs-agent` | One resolution episode. Chooses tools from the fixed catalogue. Stops at the iteration cap | Direct SQL, direct Drishti, direct Neev, direct CRM, calling other bank agents | gRPC from orchestrator | MCP only | Stateless. Episode is the orchestrator’s row | In-flight episodes | Orchestrator returns the template for the category and does not invent a cause |
+| `cqrs-mcp` | MCP server. Tool list, JSON schema, authz, timeout, audit of every tool call. `get_safe_rca` is the one log tool for both channels | Business rules, embeddings, ticket policy, Neev credentials | MCP Streamable HTTP, mTLS, mesh only | gRPC to tool owners | Stateless | Tool-call rate | Agent receives a tool error and finishes from the tools that succeeded |
 
-Step cap on the agent: **8 tool calls**, **one** `neev.chat`, **no tool may call the agent**. A second chat call is rejected by MCP.
+Iteration cap, from HLD §10.5 and E2E §13.3: **3 iterations**. Tools inside one iteration run in parallel and count as one iteration. **One** `neev.chat`. **One** `get_safe_rca`. No tool may call the agent. The first draft’s cap of 8 tool calls is withdrawn.
 
 ### 4.3 Tools the MCP server is allowed to call
 
 | Service | MCP tool | Does | Calls | Hot path |
 |---|---|---|---|---|
-| `cqrs-intent` | `classify_issue` | Catalogue and rules first. In-process classifier next. NEEV chat only if those miss | NEEV chat via the governance API, Redis cache | Yes |
-| `cqrs-context` | `get_context` | Customer and transaction facts for **this** FPN and this customer reference. Ownership check on the transaction id | Existing status and profile APIs | Yes |
+| `cqrs-intent` | `classify_issue` | Catalogue, then rules, then fingerprint, then in-process classifier. Neev only on a miss, and only via the model gateway | gRPC to `cqrs-model-gateway`, Redis cache | Yes |
+| `cqrs-context` | `get_context` | Facts for this FPN and this customer reference. Ownership check. Payment status for DD-17 | Existing status and profile APIs | Yes |
 | `cqrs-knowledge` | `search_known_pattern` | HNSW search over sanitised patterns and runbook chunks | Postgres pgvector | Yes |
-| `cqrs-evidence` | `get_log_summary` | One method, parameter `source=MB` or `NB`. Returns a summary object, never a raw page of logs | Drishti safe/summary API, byte-capped | Only if decision still needs it and budget remains |
-| `cqrs-health` | `get_service_health` | Read the Redis snapshot. One leader refreshes it every 15 s | Redis, health feed | Yes, Redis only |
-| `cqrs-decision` | `decide` | Deterministic. Guidance, ticket, escalation, or no action. Payment retry only when status is not debited | Rules snapshot, the tool results passed in. No NEEV | Yes |
-| `cqrs-guidance` | `render_guidance` | Approved template for the audience (`STAFF` in phase 1, `CUSTOMER` in phase 2). Locale fallback | Postgres templates. NEEV only if paraphrase flag is on | Yes |
-| `cqrs-tickets` | `propose_ticket` | Validate, dedup, write outbox. A second process in the same deployment publishes to CRM and ServiceNow | Postgres, then CRM REST | The propose call is short. Delivery is async |
-| `cqrs-indexer` | none on MCP | Embed new or changed chunks. Skip unchanged hashes | NEEV embedding API, Postgres | **No.** CronJob |
-| `cqrs-notify` | none in phase 1 | Phase 2 push and SMS, collapsed per incident | Bank notification API | Phase 2 |
+| `cqrs-evidence` | `get_safe_rca` | One method. FPN selects Mobile Banking or Net Banking. Returns the Safe RCA Object, never a raw log page | Drishti Safe API | Only when the gate returns `run=true` |
+| `cqrs-health` | `get_service_health` | Read the Redis snapshot of `service_health_summary` and `partner_bank_status` | Redis, filled by projections | Yes, Redis only |
+| `cqrs-decision` | `decide` | Rules adapter, then C1–C7 / F1–F7, then DD-09 and DD-17. No model | Rules snapshot and the tool results passed in | Yes |
+| `cqrs-guidance` | `render_guidance` | Approved template. Locale fallback. Forbidden-term check. Audience `STAFF` or `CUSTOMER` | Postgres templates. Paraphrase only via the model gateway, flag off by default | Yes |
+| `cqrs-model-gateway` | `neev.chat`, `neev.embed` | The only Neev caller. Caps, exact cache, daily shed, stub in load and shadow | Neev governance HTTPS | Chat: miss path only. Embed: never on the request |
+| `cqrs-tickets` | `propose_ticket` | Dedup, HITL queue when confidence or impact requires it, outbox to CRM and ServiceNow | Postgres, then CRM and ServiceNow REST | Propose is short. Delivery is async |
+| `cqrs-learning` | none on the request | Feedback, fingerprint stats, pattern promotion after HITL | Pub/Sub, Postgres | **No** |
+| `cqrs-projections` | none on the request | Refresh summary read models from BigQuery summary tables and from events | BigQuery job, Postgres, Redis | **No.** Scheduled |
+| `cqrs-indexer` | none on the request | Embed changed chunks. Skip unchanged hashes | gRPC to the model gateway, Postgres | **No.** CronJob |
+| `cqrs-notify` | none in the CRM release | Phase 2 push and SMS, collapsed per incident | Bank notification API | Phase 2 |
 
 `classify_issue` returning “home loan origination” or “open FD” does **not** cause CQR to call those agents. The orchestrator returns `OUT_OF_SCOPE` so AI Banking’s orchestrator can route the product journey. CQR’s scope is a failed or unclear servicing journey and the ticket that follows.
 
@@ -181,19 +239,23 @@ Independent scale and independent failure are the only reasons to pay for anothe
 | Orchestrator vs agent | The agent is the only process with a model conversation. It can be capped, killed, and audited without stopping case persistence. |
 | Agent vs MCP | The meeting constraint. The model process cannot hold DB or core credentials. |
 | MCP vs each tool | A tool team can ship `cqrs-evidence` without redeploying the agent. MCP’s allow-list is the choke point. |
-| Intent vs decision | Intent may call NEEV. Decision must stay deterministic and testable without a model. |
-| Evidence vs knowledge | Drishti credentials and log-cost controls stay in one service. Vector search stays in another so a Drishti incident does not take down known-error lookup. |
-| Tickets vs the rest | CRM rate limits and retries must not hold orchestrator threads. |
-| Indexer as a job | Embedding is bursty and expensive. A Deployment would sit billed at idle. |
-| Notify in phase 2 | Phase 1 answers inside the CRM session. SMS to a customer from an internal tool is a separate consent and cost decision. |
+| Intent vs decision | Decision must stay deterministic. The model call sits in the gateway, not in the gate. |
+| Model gateway vs intent and guidance | DD-11. One credential, one token ledger, one place that sheds to templates. |
+| Evidence vs knowledge | Drishti credentials stay in one service. A Drishti incident must not take down known-pattern lookup. |
+| Tickets vs the hot path | CRM rate limits and the HITL queue must not hold orchestrator threads (DD-14). |
+| Learning and projections as their own workloads | Different identity. Projections are the only BigQuery principal. Learning is a consumer. Neither belongs in the request deadline. |
+| Indexer as a job | Embedding is bursty. A Deployment would sit billed at idle. |
+| Notify in phase 2 | The CRM release answers inside the CRM session. |
 
-| Kept inside an existing service | Would have been a 16th service | Why it is not |
+| Kept inside an existing service | Not a further deployment | Why |
 |---|---|---|
-| Semantic search | “Semantic Search Service” | It is `search_known_pattern` in `cqrs-knowledge` |
-| NEEV adapter | “ML Model Serving”, “Governance + Cost Manager” | NEEV’s governance layer. CQR still enforces a local token ceiling in MCP before the HTTP call |
-| Log pipeline | “Log Ingestion Service” | Drishti and the bank OTEL pipeline |
-| IAM | “Security Gateway” | Mesh and Workload Identity |
-| Trace warehouse | “Analytics Telemetry Service” | Cloud Monitoring and a scheduled query. A service is justified only when a retraining job exists |
+| RCA gate C1–C7 / F1–F7 | `cqrs-decision` | The conditions are mandatory. A 20 ms function does not justify a hop. |
+| Rules adapter | `cqrs-decision` | It calls the existing MB/NB rules service. |
+| Intake, dedup, F7 | `cqrs-orchestrator` | Same case row, same transaction. |
+| Semantic search | `cqrs-knowledge` | pgvector query, DD-08. |
+| Sanitiser | Drishti `drishti-safe-api` | DD-02. Fail closed. CQR never receives the raw object. |
+| Log ingestion | Drishti and the bank pipeline | CQR does not collect logs. |
+| IAM | Mesh and Workload Identity | No CQR security gateway. |
 
 ---
 
@@ -209,13 +271,13 @@ Every tool request carries `case_id`, `correlation_id`, `fpn` (`MBR` or `NB`), `
 | `get_context` | Transaction id, fpn | Status, debited flag, product facts needed for the template | Transaction not owned by the case’s customer |
 | `search_known_pattern` | Module, error code, masked text | Top matches with scores and template ids | k > 5 |
 | `get_service_health` | Module | `HEALTHY`, `DEGRADED`, `DOWN`, snapshot time | — |
-| `get_log_summary` | correlation id, fpn, time window | Safe summary, byte count, grade | Window over 15 minutes, missing correlation id, or the decision service has not asked |
-| `decide` | The four results above | `GUIDANCE`, `TICKET`, `ESCALATE`, `NO_ACTION`, `OUT_OF_SCOPE`. `should_retry` | Payment module and status is anything but `NOT_DEBITED`, if `should_retry` is true |
-| `render_guidance` | Decision, template id, audience, locale | Frozen sentence, template version | Audience `CUSTOMER` and the template is not approved for customers |
-| `propose_ticket` | Decision, consent flag, idempotency key | `proposed` or `deduped`, provisional reference | Consent required and missing. Phase 1 CRM session counts as the staff acting for the customer. The customer-facing consent flag is phase 2 |
-| `neev.chat` | Operation, capped prompt id, variables | Structured JSON, token counts | Second call in the same case, or daily ceiling exhausted |
+| `get_safe_rca` | correlation id, fpn, the gate’s `run` reasons | Safe RCA Object: category, safe message, retry flag, ticket flag. No pod, namespace, stack, or SQL | Gate did not return `run=true`. FPN disagrees with the case. Sanitiser returns `SANITIZE_FAILED` (caller then uses the generic template) |
+| `decide` | Intent, context, pattern, health | `GUIDANCE`, `TICKET`, `ESCALATE`, `NO_ACTION`, `OUT_OF_SCOPE`, plus `rca.run` and the C/F reason codes. `should_retry` | On a payment module, `should_retry=true` unless status is `NOT_DEBITED`. `SUCCESS`, `REVERSED`, `PENDING`, `UNKNOWN`, and a status-API failure force `should_retry=false` (DD-17) |
+| `render_guidance` | Decision, template id, audience, locale | Frozen sentence, template id, template version | Forbidden term in the output. Audience `CUSTOMER` with a template that is not approved for customers. A second render of a case that already has a frozen sentence |
+| `propose_ticket` | Decision, idempotency key | `proposed`, `deduped`, or `queued_for_hitl` | Functional outcome (DD-09). Low confidence or high impact goes to the HITL queue instead of auto-create (DD-13). Payload contains a correlation id and the safe summary only (DD-10) |
+| `neev.chat` | Operation, prompt version, variables | Structured JSON, token counts. Prompt and completion are not stored | Any caller other than intent or guidance, via the model gateway. Second chat in the same case. Daily ceiling exhausted (`BUDGET_EXHAUSTED`, then the template) |
 
-`get_log_summary` is the single log interface. `fpn=MBR` selects Mobile Banking logs. `fpn=NB` selects Net Banking logs. Callers do not get two APIs, two credentials, or a BigQuery job.
+`get_safe_rca` is the single log interface from the meeting. `fpn=MBR` selects Mobile Banking. `fpn=NB` selects Net Banking. The bytes are read inside Drishti. CQR receives the Safe RCA Object from HLD §14.1.
 
 ---
 
@@ -260,10 +322,10 @@ sequenceDiagram
   AG->>MCP: decide
   MCP->>DEC: gRPC
   DEC-->>AG: guidance or ticket
-  opt Still unknown and time left
-    AG->>MCP: get_log_summary source equals FPN
-    MCP-->>AG: Drishti summary or skip
-    AG->>MCP: decide again, once
+  opt Gate returns run equals true
+    AG->>MCP: get_safe_rca for this FPN
+    MCP-->>AG: Safe RCA Object or SANITIZE_FAILED
+    AG->>MCP: decide once more
   end
   AG->>MCP: render_guidance audience STAFF
   MCP->>GD: gRPC
@@ -278,7 +340,7 @@ sequenceDiagram
   API-->>CRM: Sentence, category, reference
 ```
 
-`get_log_summary` is not in the first parallel wave. Most CRM questions end on catalogue, status, and known pattern. Drishti is the expensive call, so it runs only after `decide` says the cause is still unknown.
+`get_safe_rca` is not in the first parallel wave. It runs only when `decide` evaluates C1–C7 and is not suppressed by F1–F7 (HLD §12). A functional error, a known fingerprint, an isolated failure, or a cached result does not call Drishti. F7 is also applied earlier: the orchestrator returns the frozen sentence on a duplicate and does not start an episode.
 
 ## 7. Phase 2 sequence — customer
 
@@ -295,15 +357,16 @@ Customer sentences come from customer-approved templates. Staff sentences are no
 
 | Store | Who may connect | Contents |
 |---|---|---|
-| Cloud SQL `cqr` | api (no), orchestrator (cases), knowledge, decision (rules read), guidance (templates), tickets (outbox), admin, indexer | Cases, frozen sentence, templates, catalogue, patterns, embeddings, outbox, tool-audit index |
-| Redis | intent cache, health, MCP token ceiling, idempotency | No system of record |
-| Drishti | `cqrs-evidence` only | MB and NB logs. Not copied into CQR’s database |
-| NEEV | intent, guidance, indexer, and only through URLs pinned in config | Chat and embeddings. Prompts are not stored in CQR |
+| Cloud SQL `cqr` | orchestrator (cases), knowledge, decision (rule snapshot read), guidance (templates), tickets (outbox, HITL), learning, projections, admin, indexer | Cases, frozen sentence, templates, catalogue, patterns, embeddings, outbox, summaries. Schema is the LLD §6 DDL |
+| Redis | intent cache, health, model-gateway token ceiling, idempotency | No system of record. Key shapes are LLD §6.3 |
+| Drishti Safe API | `cqrs-evidence` only | Sanitised object. Raw MB and NB logs stay in Drishti |
+| BigQuery summary tables | `cqrs-projections` only | Pre-aggregated tables named in HLD §13. `maximum_bytes_billed` on every job. No raw log dataset |
+| Neev | `cqrs-model-gateway` only | Chat and embeddings. Prompts are not stored (DD-15) |
 | CRM / ServiceNow | `cqrs-tickets` only | Cases and incidents |
 
-One Cloud SQL instance, HA, private IP, pgvector. HNSW on the pattern table. The agent deployment’s service account has **no** `cloudsql.client` role. MCP’s service account has **no** `cloudsql.client` role either. Only the tool services that own a table do.
+One Cloud SQL instance, HA, private IP, pgvector. The agent, MCP, and model-gateway service accounts have **no** `cloudsql.client` role. The projections service account is the only BigQuery job user, and it has no `cloudsql.client` on the primary beyond the summary tables it writes.
 
-Frozen sentence: `customer_message`, template id, and version are insert-only. A later template edit does not rewrite a case CRM has already shown.
+Frozen sentence (DD-18): `customer_message`, template id, and version are insert-only. Template rollback and a later paraphrase do not rewrite it. “Raise a complaint” starts the grievance clock. Dedup does not reset that clock.
 
 FPN is stored on the case. A case opened with `MBR` does not read NB logs, and the reverse. The evidence service enforces that. MCP passes the case FPN and ignores a conflicting value in the tool arguments.
 
@@ -313,28 +376,30 @@ FPN is stored on the case. A case opened with `MBR` does not read NB logs, and t
 
 | Path | Protocol | Auth |
 |---|---|---|
-| CRM or custom UI → `cqrs-api` | HTTPS JSON | OAuth 2.0 client (CRM) or channel token (phase 2) |
-| AI Banking orchestrator → `cqrs-orchestrator` | A2A, mTLS | Orchestrator principal only. Phase 2 |
-| api → orchestrator, orchestrator → agent, MCP → tools | gRPC, mTLS, Istio | Workload Identity per service. AuthorizationPolicy names the caller |
+| CRM or custom UI → `cqrs-api` | HTTPS JSON, `/v1/cqrs/q/**` and `/v1/cqrs/c/**` | OAuth 2.0 client (CRM) or channel token (customer release) |
+| AI Banking orchestrator → `cqrs-orchestrator` | A2A, mTLS | Orchestrator principal only. Customer release |
+| api → orchestrator, orchestrator → agent, MCP → tools, intent/guidance/indexer → model gateway | gRPC, mTLS, Istio | Workload Identity per service. AuthorizationPolicy names the caller |
 | agent → MCP | MCP Streamable HTTP, mTLS | Agent principal only |
-| intent / guidance / indexer → NEEV | HTTPS to the governance host | Separate quota for chat and for batch embed |
-| evidence → Drishti | Existing Drishti API, mTLS | Evidence principal only |
+| model gateway → Neev | HTTPS to the governance host | Chat quota and embed quota are separate. Load and shadow mount the stub, not the production key |
+| evidence → Drishti Safe API | Existing contract in HLD §14.1, mTLS | Evidence principal only |
 | tickets → CRM, ServiceNow | HTTPS, OAuth client credentials | Idempotency key, max 5 retries, dead letter |
-| Domain events | Pub/Sub, 8 KB, 1 day retention | Ticket delivery and feedback. Not logs |
+| projections → BigQuery | BigQuery jobs API | Summary datasets only |
+| Domain events | Pub/Sub topics in LLD §7 | Ticket delivery, feedback, learning. Not logs |
 
-Internal deadlines, so the CRM call can still return:
+Budgets are the HLD §17.2 P95 numbers. The 1.2 s total in the first draft of this note is withdrawn.
 
-| Step | Budget |
+| Hop | Budget |
 |---|---|
-| API overhead | 30 ms |
-| Parallel tools, first wave | 400 ms |
-| Optional log summary | 300 ms, skipped if the first wave already decided |
-| Decision + render | 80 ms |
-| NEEV chat, only on a miss | 400 ms, and it replaces the log call if both will not fit |
-| **CRM synchronous budget** | **1.2 s** then a completed answer, or a case id the CRM can poll |
-| Poster read-model target | 800 ms for the parallel wave when NEEV and Drishti are not called |
+| Edge + `cqrs-api` | 60 ms |
+| Intake + intent | 150 ms |
+| Resolution, rules, knowledge | 300 ms |
+| RCA gate inside `decide` | 20 ms |
+| Safe RCA, sync | 2.5 s, otherwise `202` and the async path |
+| Explain, template / paraphrase | 50 ms / 1.2 s |
+| Ticket reference | async; provisional reference ≤ 200 ms |
+| **Total** | functional ≤ 1.5 s; known technical ≤ 2.5 s; with RCA ≤ 6 s; with ticket ≤ 8 s |
 
-The “under 800 ms” and “40–60% faster” lines in the copied deck are not measured baselines. The 800 ms figure is the parallel-wave budget we will test. We will not quote a percentage improvement until that test exists.
+The copied deck’s “40–60% faster” line is not a measured baseline. HLD §12.4’s 80–95% RCA-cost reduction is the design intent of the gate, and it is confirmed only after phase 0 measures how often C1–C7 actually fire.
 
 ---
 
@@ -344,15 +409,17 @@ No monthly rupee estimate is in this HLD. A number without a measured CQR reques
 
 | Driver | Control |
 |---|---|
-| NEEV chat | Catalogue and local classifier first. One call per case. Redis exact cache. MCP daily ceiling. Embeddings forbidden on this path |
-| NEEV embed | Indexer, content hash, batch |
-| Drishti / logs | Not in the first parallel wave. Summary only. Same tool for MB and NB. No BigQuery role on any CQR service account |
-| Postgres | Cases and vectors only. No log table. pgvector in this instance, not a second vector product |
-| GKE | Autopilot. HPA on CPU and p90 for the hot services, on Pub/Sub backlog for tickets. Indexer is a CronJob. Notify is not deployed in phase 1 |
-| CRM | Dedup and a worker, so a traffic spike cannot open one ticket per retry |
-| Cache | Health and NEEV responses in Redis. A miss never fails the case, except idempotency, which falls through to the Postgres unique key |
+| Neev chat | Ladder in DD-15: catalogue, rules, fingerprint, in-process classifier, exact cache, then one chat. Caps 256/32 for classify. Daily shed returns `BUDGET_EXHAUSTED` and the template. Prompt text is not logged |
+| Neev embed | Indexer, through the model gateway, content hash, batch. Never on the request |
+| Drishti / logs | Gate C1–C7 / F1–F7. Safe object only. One tool, FPN selects the channel. Request path has no BigQuery role |
+| BigQuery | `cqrs-projections` only, summary tables, partition prune, `maximum_bytes_billed` (HLD §20.7) |
+| Data Access audit | Workload `DATA_READ` off. Admin Activity on. Narrow break-glass sink only (DD-16) |
+| Postgres | Cases, templates, vectors, summaries. No log table. pgvector in this instance (DD-08) |
+| GKE | Autopilot. HPA on the hot services. Indexer and projections are jobs. Notify is not deployed for the CRM release |
+| CRM | Dedup, HITL, outbox. A spike cannot open one ticket per retry |
+| Volume point | HLD §17.1 and §20.2: 1.5 crore logins/day, design assumption 2–5% become a CQR request, size for 7.5 lakh resolutions/day. Phase 0 confirms the band |
 
-Phase 0 measurement, before anyone signs a budget: CRM issues per day routed to CQR, fraction that miss the catalogue, fraction that call Drishti, tokens per chat call, indexer tokens per week.
+The rupee tables in HLD §20 stay the control list. This note does not add a new monthly total. Phase 0 still has to count requests/day, payment fraction, gate-open fraction, bytes per gated job, and tokens by operation.
 
 ---
 
@@ -362,27 +429,38 @@ Phase 0 measurement, before anyone signs a budget: CRM issues per day routed to 
 |---|---|
 | Customer id in the utterance is not an identity | `cqrs-api` takes the customer reference from the CRM payload’s authenticated customer, or from the channel token. Tool arguments cannot override it |
 | Transaction id is not proof of ownership | `get_context` checks the pair. Mismatch is a tool error, not an empty RCA |
-| Agent cannot widen a query | MCP drops `get_log_summary` unless `decide` returned unknown, and it forces `source` to the case FPN |
-| Staff vs customer text | `audience` is set by the door (CRM = `STAFF`, custom UI and A2A customer session = `CUSTOMER`). The agent cannot switch it |
-| Secrets | Secret Manager CSI. NEEV secret on intent, guidance, and indexer only |
-| Audit | Every MCP tool call: case id, tool, latency, token count, allow or deny. No prompt body |
-| Data access logs | Workload `DATA_READ` off. Admin Activity on |
+| Agent cannot widen a query | MCP drops `get_safe_rca` unless the gate returned `run=true`, and it forces FPN to the case |
+| Staff vs customer text | `audience` is set by the door (CRM = `STAFF`, custom UI and A2A customer session = `CUSTOMER`). The agent cannot switch it. Forbidden terms from HLD Appendix B are rejected in both |
+| Secrets | Secret Manager CSI. The Neev secret is mounted on `cqrs-model-gateway` only |
+| Audit | Every MCP tool call: case id, tool, latency, token count, allow or deny. No prompt body. Decision trace carries correlation id (P10) |
+| Data access logs | Workload `DATA_READ` off (DD-16). Admin Activity on |
+| What crosses from Drishti | The keep-list in HLD §10.8. Anything else is `SANITIZE_FAILED` and the generic template |
 
 ---
 
 ## 12. Delivery plan for the review
 
-| Slice | Demo | Services that must exist |
-|---|---|---|
-| A — CRM in, template out | CRM POST returns a catalogue sentence for a known error code. FPN stored. No model, no logs | api, orchestrator, agent, mcp, intent, decision, guidance |
-| B — status and money | A pending UPI does not say “retry” | context |
-| C — known pattern | pgvector hit changes the template | knowledge, indexer |
-| D — health | Redis snapshot changes the decision when a channel is down | health |
-| E — logs | One tool, MB and NB, Drishti summary only when still unknown | evidence |
-| F — ticket | Deduped CRM reference on the same response or a poll | tickets |
-| G — phase 2 doors | Custom UI and A2A from AI Banking, customer templates, notify flag off | notify remains dark |
+Two phase vocabularies are in use. They are different axes.
 
-Internal review is slices A–C. Prasad review should see the diagram, the service table, and a walkthrough of A and B. D–F can be the following increment if Drishti and CRM contracts are still open. Aditi and Shahanas own the CRM and AI Banking feasibility in parallel. Indra’s microservice model is this catalogue.
+| Axis | Source | Meaning |
+|---|---|---|
+| Audience | 28 October meeting | Release 1: CRM staff. Release 2: custom UI, CQR Assistant SDK, and A2A from AI Banking. |
+| Capability | HLD §24 | 0 foundation, 1 functional and known technical, 2 sanitised RCA and ticketing, 3 learning and scale. |
+
+Release 1 can ship capability 0 and 1, and capability 2 once the Drishti and CRM contracts are signed. Release 2 is a new door onto the same services, plus `cqrs-notify` and the SDK. It is not a new resolution engine.
+
+| Slice | HLD capability | Demo | Services |
+|---|---|---|---|
+| A | 0 | CRM POST returns a catalogue sentence. FPN stored. No model, no Drishti | api, orchestrator, agent, mcp, intent, decision, guidance |
+| B | 0 | Pending, reversed, success, and status-down UPI never set `should_retry` | context |
+| C | 1 | Fingerprint hit changes the template. Duplicate returns the frozen sentence | knowledge, indexer, model gateway stub |
+| D | 1 | Redis health snapshot changes the decision. Banner on a system-wide outage | health, projections |
+| E | 2 | Gate open, one Safe RCA tool, MB and NB by FPN, fail closed | evidence |
+| F | 2 | Deduped CRM and ServiceNow reference, or HITL queue | tickets |
+| G | 3 | Feedback promotes a pattern only after approval | learning |
+| H | Release 2 | Custom UI, SDK, A2A, customer templates. Notify stays dark until compliance switches it on | notify, SDK |
+
+Internal review walks A–C against the HLD message catalogue. Prasad review uses this map plus a walkthrough of A and B. Aditi and Shahanas own CRM and AI Banking feasibility. Indra’s microservice model is this catalogue.
 
 ---
 
@@ -390,11 +468,11 @@ Internal review is slices A–C. Prasad review should see the diagram, the servi
 
 | # | Decision |
 |---|---|
-| 1 | CQR is a new application. It consumes AI Banking’s orchestrator in phase 2. It does not fork that orchestrator, the intent service of AI Banking, or NEEV. |
-| 2 | Fourteen phase-1 workloads, one MCP server, one agent. Fifteen when notifications are switched on. |
-| 3 | The agent calls MCP and nothing else. MCP calls tools over gRPC. Tools call Postgres, Redis, Drishti, NEEV, and CRM. |
-| 4 | MB and NB logs are `get_log_summary` with an FPN parameter. |
-| 5 | Product agents are out of scope. An origination intent returns `OUT_OF_SCOPE`. |
-| 6 | We will not publish a rupee run-cost or a “40–60%” latency claim until the phase-0 counts exist. |
+| 1 | `CQRS-HLD.md` and `CQRS-LLD.md` remain the product and contract documents. This file is the deploy map onto the 28 October chain. |
+| 2 | Seventeen phase-1 workloads, one MCP server, one agent. Eighteen when `cqrs-notify` is switched on. The SDK is a client. |
+| 3 | The agent calls MCP and nothing else. MCP calls tools over gRPC. Neev is called only by `cqrs-model-gateway`. |
+| 4 | Mobile Banking and Net Banking evidence is `get_safe_rca` with the case FPN. The sanitiser stays in Drishti. |
+| 5 | Product agents are out of scope. An origination intent returns `OUT_OF_SCOPE`. CQR does not write to core banking. |
+| 6 | The HLD P95 table is the latency contract. A new rupee total is not added on top of HLD §20. |
 
-Open items to close with Aditi, Shahanas, and Indra before build slice E: the Drishti summary contract, the CRM idempotency contract, and which identity AI Banking will present on the A2A call.
+Open items before slice E: the Drishti Safe API contract already drafted in HLD §14.1 needs a signature, the CRM idempotency contract, and the A2A identity AI Banking will present.
