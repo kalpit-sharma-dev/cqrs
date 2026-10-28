@@ -14,7 +14,7 @@
 | Logs | Mobile Banking and Net Banking through **one** MCP tool. The tool’s backend is Drishti. |
 | Scale baseline | 5.5 crore customers, 1.5 crore daily logins. CQR is invoked for issues that CRM or the orchestrator route here, not for every login. “10 million daily journeys” is a platform figure, not a CQR request rate. |
 
-The 28 October meeting fixed the chain: **front end → orchestration → agent → MCP → tools and databases.** That chain is now DD-19, DD-20, and DD-21 in `CQRS-HLD.md` v1.3, the service catalogue in `CQRS-LLD.md` v1.3, and the diagrams in `CQRS-E2E-Architecture.md` v1.1. This file is the same map, written as the review note.
+The 28 October meeting fixed the chain: **front end → orchestration → agent → MCP → tools and databases.** That chain is now DD-19, DD-20, and DD-21 in `CQRS-HLD.md` v1.3, the service catalogue in `CQRS-LLD.md` v1.3, and the diagrams in `CQRS-E2E-Architecture.md` v1.1. This file is the same map, written as the review note. What each service does, in language for product and for developers, is `CQRS-Service-Guide.md`.
 
 ---
 
@@ -248,7 +248,7 @@ Solid arrows are synchronous. Dotted arrows are async. The thick arrow is A2A an
 
 ## 4. Service catalogue
 
-Every row is a Go deployable unless noted. “Scale” is what drives HPA, not a promise of replica count.
+Every row is a Go deployable unless noted. “Scale” is what drives HPA, not a promise of replica count. The product use cases and the developer contract for each row are in `CQRS-Service-Guide.md`. Do not brief from this table alone.
 
 ### 4.1 Edge and control of the workflow
 
