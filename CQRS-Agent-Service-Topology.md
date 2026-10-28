@@ -1,12 +1,10 @@
 # CQRS agent — production service topology
 
-> **Deploy shape withdrawn.** The 28 October 2026 review fixed the shape as front end → orchestration → agent → MCP → tools. “Four workloads” and “do not add MCP” in this note are no longer the build list. The map is `CQRS-MCP-Microservice-Architecture.md`. Decisions DD-01 to DD-18 in `CQRS-HLD.md`, the LLD contracts, and the cost and estate boundaries in this note still bind.
-
-**Decision record.** What the CQRS team deploys on GCP, and how each hop communicates. Written against the HDFC agentic poster, the issue-resolution flow, and the constraint that an Agent Orchestrator calls this agent over A2A.
+**Decision record.** What the CQRS team deploys on GCP, and how each hop communicates. Aligned to HLD v1.3 (DD-19, DD-20, DD-21) and LLD v1.3.
 
 | Field | Value |
 |---|---|
-| Status | Estate boundary and cost controls still bind. The deploy count does not. |
+| Status | Current. The earlier four-workload draft is withdrawn. |
 | Language | Go |
 | Data | Cloud SQL for PostgreSQL with pgvector. Memorystore Redis. |
 | Models | NEEV chat API and NEEV embedding API only. Governance and cost sit in NEEV, above the model. CQRS does not host a model. |
@@ -17,20 +15,13 @@
 
 ## 1. The number
 
-**Create 4 deployable workloads. Not 33. Not one service per box on the poster.**
+**17 phase-1 workloads. One MCP server. One CQR agent.** `cqrs-notify` is the eighteenth, and only in release 2. The poster’s “33 microservices” is the whole bank agent estate. It is not this build list. The CQR list is HLD §9.4 and LLD §2.
 
-The poster’s “GKE Autopilot — 33 microservices” is the whole agent estate (orchestrator, domain agents, platform). It is not a CQRS build list. The poster’s read-model boxes are **packages inside one Go process**, run in parallel with a shared 800 ms deadline. Turning each box into a network service would spend the latency budget on mTLS hops and would multiply the NEEV and database connection cost.
+The chain is CRM or the SDK, then `cqrs-api`, then `cqrs-orchestrator`, then `cqrs-agent`, then `cqrs-mcp`, then the tool service. Release 2 also allows the AI Banking orchestrator to call `cqrs-orchestrator` over A2A.
 
-| # | Workload | Process | Replicas in production | Why it is separate |
-|---|---|---|---|---|
-| 1 | `cqrs-agent` | Long-running Deployment | min 3, HPA, multi-zone | The A2A server. The only thing the orchestrator calls. Holds the hot path. |
-| 2 | `cqrs-worker` | Long-running Deployment, Pub/Sub consumer | min 2 | CRM and ITSM are slow and fail independently. They must not sit inside the 800 ms answer. |
-| 3 | `cqrs-indexer` | Cloud Run Job or CronJob, not a Service | 0 when idle. Schedule plus on-demand when a runbook changes | Embedding calls are batch. A request-path embedder would be the dominant NEEV cost. |
-| 4 | `cqrs-admin` | Long-running Deployment, internal only | min 2 | Template, catalogue, and kill-switch writes. Different identity from the A2A principal. Must not be reachable by the orchestrator. |
+What stays one process, on purpose: the RCA gate and the rules adapter live in `cqrs-decision`. Intake lives in `cqrs-orchestrator`. Neev credentials live only on `cqrs-model-gateway`.
 
 **One** Cloud SQL PostgreSQL instance (HA, private IP, pgvector). **One** Memorystore Redis. **One** Pub/Sub topic set. No second vector database. No second cluster.
-
-Logical packages inside `cqrs-agent` (not deployments): A2A handler, intent, context, health-cache reader, known-pattern search, decision, composer, NEEV client, payment-status client. That is the poster’s stage 1–3 and the resolution-flow stages, in one binary.
 
 ---
 
@@ -57,48 +48,49 @@ Use the cheapest correct mechanism. Do not put a protocol on a hop that does not
 |---|---|---|---|---|---|
 | Channel | Entry Gateway | HTTPS, TLS 1.3, OAuth 2.0 | A2A | Sync | Platform SLO |
 | Entry Gateway | Agent Orchestrator | A2A over mTLS | Public REST from the app | Sync | Platform SLO |
-| Agent Orchestrator | `cqrs-agent` | **A2A over mTLS** | MCP, public REST, gRPC from the channel | Sync task. Return before the orchestrator SLA | 800 ms read-model budget inside a hard 2.5 s task deadline |
-| Package to package inside `cqrs-agent` | In-process Go call, `errgroup` | HTTP, gRPC, MCP, A2A | Parallel where the poster shows stage 1 | Shared context deadline |
-| `cqrs-agent` | NEEV chat API | HTTPS, private endpoint, platform auth | A new model gateway, a public LLM | Sync, and only on a cache miss after rules fail | 400 ms. No retry on timeout |
-| `cqrs-indexer` | NEEV embedding API | HTTPS, batched | Per-customer embed on the hot path | Async job | Job-level |
-| `cqrs-agent` | Transaction-status API | Existing internal API, mTLS | BigQuery, logs | Sync | 250 ms. No retry. Unknown status means “do not pay again” |
-| `cqrs-agent` | Business-rules API | Existing internal API, mTLS | A copy of the rules in CQRS | Sync | 200 ms. Stale snapshot if down |
-| `cqrs-agent` | Postgres | SQL over private IP, pgx | A second store | Sync | 150 ms read, 300 ms write of the frozen sentence |
-| `cqrs-agent` | Redis | RESP, TLS | Postgres for the hot cache | Sync | 20 ms. Miss continues |
-| `cqrs-agent` | Pub/Sub | Publish ticket and feedback events | A2A to the worker | Async | Publish only after the customer sentence is committed |
-| `cqrs-worker` | CRM, ITSM | Vendor HTTPS, OAuth client credentials, idempotency key | In the A2A request | Async, retry with jitter, max 5, then dead letter | 5 s per attempt |
-| `cqrs-agent` | Log summary API, if the bank already has one | Internal API, gated | A BigQuery client in the agent | Sync only if the decision still needs it and time remains | Remainder of the 800 ms budget |
+| AI Banking orchestrator | `cqrs-orchestrator` | **A2A over mTLS**, release 2 | MCP from the bank orchestrator, public REST | Sync task. HLD §17.2 budgets | Functional 1.5 s, known technical 2.5 s, with RCA 6 s |
+| `cqrs-api` | `cqrs-orchestrator`, then `cqrs-agent` | gRPC, mTLS | A2A inside CQR | Sync | Same budgets |
+| `cqrs-agent` | `cqrs-mcp` | MCP Streamable HTTP, mTLS | In-process tools, stdio, a second MCP server | Sync, 3 iterations | Inside the HLD budget |
+| `cqrs-mcp` | Tool services | gRPC, mTLS | A2A between tools | Parallel in one iteration | Per-tool budget in LLD §2 |
+| `cqrs-model-gateway` | Neev chat and embedding APIs | HTTPS, private endpoint | A call from the agent, a public LLM | Sync, and only on a cache miss after rules fail | Classify 400 ms inside the 1.2 s paraphrase cap. No retry on timeout |
+| `cqrs-indexer` | `cqrs-model-gateway` | gRPC, then the gateway batches embeddings | Per-customer embed on the hot path. A Neev credential on the indexer | Async job | Job-level |
+| `cqrs-context` | Transaction-status API | Existing internal API, mTLS | BigQuery, logs, a call from the agent | Sync | 250 ms. No retry. Unknown status means do not pay again |
+| `cqrs-decision` | Business-rules API | Existing internal API, mTLS | A copy of the rules in CQR | Sync | 200 ms. Stale snapshot if down |
+| `cqrs-orchestrator` | Postgres | SQL over private IP, pgx | A second store. A connection from the agent | Sync | 150 ms read, 300 ms write of the frozen sentence |
+| `cqrs-health` | Redis | RESP, TLS | Postgres for the hot cache | Sync | 20 ms. Miss continues |
+| `cqrs-tickets` | Pub/Sub, then CRM and ServiceNow | Outbox, then vendor HTTPS | A ticket call inside the agent | Async, retry with jitter, max 5, then dead letter | 5 s per attempt |
+| `cqrs-evidence` | Drishti Safe API | Existing contract, mTLS | A BigQuery client. A call unless the gate returned run | Sync only inside the 2.5 s budget, else async | HLD §17.2 |
 | `cqrs-admin` | Postgres, Redis | SQL, RESP | A2A | Sync, staff SSO | — |
 | Engineer diagnosis | Existing observability stack | That stack’s UI | The CQRS A2A method | Out of band | — |
 
 ### 3.1 A2A, and only one A2A relationship
 
-CQRS **exposes** one A2A agent. It does **not** call other agents.
+CQR **exposes** one A2A server, on `cqrs-orchestrator`. It does **not** call other agents. `cqrs-agent` is not the A2A listener.
 
 Production shape:
 
-- Agent card at `/.well-known/agent-card.json`, served only inside the mesh.
-- One skill: resolve a customer issue for MB/NB (payment, login, feature, complaint). Inputs are the orchestrator’s task: authenticated customer reference, channel, journey id, correlation id, optional transaction id, masked utterance, locale. The orchestrator has already authenticated the customer. CQRS still checks that the transaction belongs to that customer before it reads status.
+- Agent card at `/.well-known/agent-card.json` on the orchestrator, served only inside the mesh.
+- One skill: resolve a customer issue for MB/NB (payment, login, feature, complaint). Inputs are the bank orchestrator’s task: authenticated customer reference, channel, FPN, journey id, correlation id, optional transaction id, masked utterance, locale. CQR still checks that the transaction belongs to that customer before it reads status.
 - Task method is the synchronous send. Do not hold an SSE stream open for RCA. If evidence is late, return a completed task with a safe sentence and finish the ticket on Pub/Sub.
-- mTLS via Istio. The only authorized client principal is the orchestrator’s service account. A customer JWT is not presented to this port.
-- Idempotency key is the A2A task id. A retry from the orchestrator returns the frozen sentence. It does not call NEEV again and it does not open a second ticket.
+- mTLS via Istio. The only authorized client principal is the AI Banking orchestrator’s service account. A customer JWT is not presented to this port.
+- Idempotency key is the A2A task id. A retry returns the frozen sentence. It does not call Neev again and it does not open a second ticket.
 - Propagate `correlation_id`, `journey_id`, and W3C `traceparent` on the task metadata.
 
-### 3.2 MCP — do not add it
+### 3.2 MCP — one server, fixed tools
 
-MCP is a tool protocol. The orchestrator already chose A2A to reach this agent. Adding an MCP server in front of the same behaviour creates a second identity, a second schema, and a second timeout.
+`cqrs-agent` is the only MCP client. `cqrs-mcp` is the only MCP server. Tools are the HLD §10.5 catalogue. The agent cannot add one at runtime. Transaction status, rules, Drishti, and Neev stay APIs behind the tool services. They are not separate MCP servers.
 
 | Question | Answer |
 |---|---|
-| Does CQRS expose MCP tools? | No |
-| Does CQRS call MCP servers? | No |
-| When would that change? | Only if a tool is owned by another team, used by several agents, and that team publishes MCP rather than an API. Transaction status, rules, CRM, and NEEV are APIs. Keep them as APIs. |
+| Does CQR expose MCP? | Yes. One server, mesh only |
+| Who is the client? | `cqrs-agent` only |
+| What is not MCP? | CRM to `cqrs-api` (HTTPS). AI Banking orchestrator to `cqrs-orchestrator` (A2A). MCP to tools (gRPC). Model gateway to Neev (HTTPS) |
 
-In-process ports (`StatusPort`, `RulesPort`, `PatternPort`, `NeevPort`) are the tools. They are Go interfaces with a fake in tests. They are not network tools.
+Go interfaces (`StatusPort`, `RulesPort`, `PatternPort`, `NeevPort`) remain the test fakes. In production each interface is an MCP client call.
 
 ### 3.3 NEEV
 
-Call the **governance endpoint**, not a raw model endpoint. That layer already enforces cost, allow-listed models, and responsible-AI filters. CQRS adds a local guard so a defect cannot ignore the platform:
+`cqrs-model-gateway` calls the **governance endpoint**, not a raw model endpoint. That layer already enforces cost, allow-listed models, and responsible-AI filters. The gateway adds a local guard so a defect cannot ignore the platform:
 
 | Call | When | Cap |
 |---|---|---|
@@ -109,28 +101,30 @@ Do not send logs, account numbers, or the raw error body. Do not log the prompt 
 
 Cache key: `sha256(model | prompt version | canonical input)` in Redis. A hit costs zero tokens.
 
-Daily token ceiling in Redis. At 100% the agent returns the approved template and does not call chat. NEEV’s own ceiling remains the commercial control. The local ceiling is the blast-radius control.
+Daily token ceiling in Redis, enforced by the model gateway. At 100% the gateway returns `BUDGET_EXHAUSTED` and guidance uses the approved template. Neev’s own ceiling remains the commercial control. The local ceiling is the blast-radius control.
 
 ---
 
-## 4. What runs inside `cqrs-agent`
+## 4. What each hot-path service does
 
-Mapped to the poster and to the resolution-flow diagram. Each row is a package.
+Mapped to the resolution-flow stages. Names match HLD §9.4.
 
-| Package | Poster / flow stage | Work | Calls the network? |
+| Service | Stage | Work | Calls |
 |---|---|---|---|
-| `a2a` | Orchestrator handoff | Validate task, authorize orchestrator, idempotency, write the frozen reply | Postgres, Redis |
-| `intent` | Intent classification, NLP, issue-type classifier | Catalogue and rules first. In-process classifier second. NEEV chat last | Rules API. NEEV only on the miss path |
-| `context` | Context builder | Profile facts required for the decision, from the rules/status response. Not a CRM browse | Status API, rules API |
-| `health` | Service health check | Read Redis. A single leader refreshes Redis every 15 s from the existing health feed | Redis, and one poller outbound |
-| `patterns` | Known error pattern engine | pgvector k-NN over sanitised patterns | Postgres |
-| `evidence` | Log summarization, stages 4–6 of the flow | Read the local fingerprint row. Call a log API only if the RCA gate says the cause is still unknown and time remains | Optional log API. **No BigQuery client** |
-| `decision` | Resolution decision engine, functional vs technical, known vs unknown | Pure function over the struct the packages returned | None |
-| `compose` | Customer output | Approved template, locale fallback, forbidden-term check | NEEV paraphrase only if flagged |
-| `money` | Payment modules on the flow | Status before any retry sentence | Status API |
-| `outbox` | Ticketing | Insert the outbox row in the same transaction as the frozen sentence | Postgres. Worker does CRM |
+| `cqrs-orchestrator` | Intake | Validate the task, F7 short-circuit, idempotency, frozen sentence | Postgres, Redis, then the agent |
+| `cqrs-agent` | Resolution loop | Choose tools. Three iterations. No credentials for SQL, Drishti, or Neev | MCP only |
+| `cqrs-mcp` | Tool router | Allow-list, FPN lock, audit | gRPC to the owner |
+| `cqrs-intent` | Intent | Catalogue, then in-process classifier, then Neev on a miss | Model gateway |
+| `cqrs-context` | Context and money | Ownership check. Status before any retry sentence | Status API |
+| `cqrs-health` | Health | Redis snapshot. One leader refreshes it every 15 s | Redis |
+| `cqrs-knowledge` | Known pattern | pgvector over sanitised patterns | Postgres |
+| `cqrs-decision` | Functional vs technical, gate | Rules adapter and C1–C7 / F1–F7 | Rules API |
+| `cqrs-evidence` | Safe RCA | `get_safe_rca` only when the gate returns run. FPN selects MB or NB | Drishti Safe API. No BigQuery client |
+| `cqrs-guidance` | Customer output | Template, locale, forbidden-term check, frozen sentence | Model gateway only if paraphrase is flagged |
+| `cqrs-tickets` | Ticketing | Outbox in the same transaction as the frozen sentence | CRM and ServiceNow, async |
+| `cqrs-model-gateway` | Neev | The only Neev credential | Neev governance HTTPS |
 
-Parallelism: `errgroup` starts intent, context, health, and pattern search together. Decision waits until they finish or the 800 ms budget hits. A late dependency is `UNKNOWN` for that signal, not a failed task. The customer still gets a safe sentence.
+MCP starts intent, context, health, and pattern search together. Decision waits until they finish or the budget hits. A late dependency is `UNKNOWN` for that signal. The caller still gets a safe sentence.
 
 Payment rule, unchanged: `shouldRetry=true` only when the status API says the debit did not happen. Pending, deemed, reversed, success, and a status-API error never advise a second payment.
 
@@ -156,7 +150,7 @@ At 1.5 crore logins a day, CQRS must not do work proportional to logins. It does
 
 | Design | Effect |
 |---|---|
-| One hot-path process | One connection pool to Postgres and Redis, one NEEV client, one trace. Seven services would be seven pools and seven cold starts on Autopilot |
+| Agent holds no pools | Postgres, Redis, Drishti, and Neev pools sit on the service that owns them. The agent process cannot open those connections |
 | Rules before NEEV | Most issues are catalogue hits (insufficient balance, limits, known technical). Chat tokens stay on the long tail |
 | Embeddings off the request | The embedding API is the silent cost if called per question |
 | Redis health, not live Finacle | A health check per request against core, at issue volume, is both load on core and a latency risk |
@@ -188,9 +182,9 @@ daily_cost =
 | Surface | Who can call | Check |
 |---|---|---|
 | A2A port | Orchestrator service account only | Istio AuthorizationPolicy. Task customer reference is an opaque id issued by the orchestrator, not a customer-typed account number |
-| Transaction read | `cqrs-agent` | Status API is called with that customer reference **and** the transaction id. Mismatch is a refusal, not an empty RCA |
+| Transaction read | `cqrs-context` | Status API is called with that customer reference and the transaction id. Mismatch is a refusal, not an empty RCA |
 | Admin | Staff SSO, role `approver` for template publish | Not on the A2A host, not the same Kubernetes Service |
-| NEEV | `cqrs-agent` and `cqrs-indexer` identities | Separate quotas if NEEV supports it, so a batch embed cannot starve chat |
+| Neev | `cqrs-model-gateway` only | Separate quotas for chat and batch embed, so a batch embed cannot starve chat |
 | Data access audit logs | Workload `DATA_READ` off | Admin Activity stays on. A predict log that stores the prompt stays off |
 
 The sentence shown to the customer is inserted once. A template rollback does not update it. The worker may attach a CRM reference. It may not change the sentence.
@@ -219,13 +213,13 @@ Multi-zone on Autopilot. Pod disruption budget. Cloud SQL regional HA. Redis sta
 
 | Phase | Ships | Not yet |
 |---|---|---|
-| 1 | `cqrs-agent` with A2A, catalogue, templates, Postgres, frozen sentence, orchestrator mTLS | NEEV, tickets |
-| 2 | Status API and the payment rule. Redis health cache | Log API |
-| 3 | Worker, CRM/ITSM, idempotent outbox, complaint clock | Learning |
-| 4 | NEEV chat on the miss path, with caps and cache. Indexer and pgvector for known patterns | Paraphrase flag stays off |
-| 5 | Admin, kill switch, feedback topic, cost dashboards | — |
+| 1 | `cqrs-api`, orchestrator, agent, MCP, intent, decision, guidance, model-gateway stub. CRM caller. Frozen sentence | Neev production key, tickets |
+| 2 | `cqrs-context` and the payment rule. `cqrs-health` | Drishti |
+| 3 | `cqrs-tickets`, outbox, complaint clock | Learning |
+| 4 | Model gateway live on the miss path. `cqrs-indexer` and `cqrs-knowledge` | Paraphrase flag stays off |
+| 5 | `cqrs-evidence` behind the gate. `cqrs-projections`. `cqrs-learning`. Admin kill switch | `cqrs-notify` until release 2 |
 
-Each phase is callable by the orchestrator. Later phases must not add a service to the hot path.
+HLD §24 is the capability exit criteria. Later phases must not give the agent a database or a Neev credential.
 
 ---
 
@@ -233,10 +227,10 @@ Each phase is callable by the orchestrator. Later phases must not add a service 
 
 | Decision | Choice | Rejected |
 |---|---|---|
-| How many services CQRS deploys | 4 workloads. **Withdrawn 28 Oct.** The build list is 17 phase-1 workloads in `CQRS-MCP-Microservice-Architecture.md` | One deployment per poster box. A single binary that also runs admin and CRM retries |
-| How the orchestrator reaches CQRS | A2A, mTLS, one skill | MCP, a public REST API, gRPC exposed to channels |
-| How packages talk | In-process | A2A or MCP inside the agent |
-| How models are called | NEEV chat and embedding APIs, governance endpoint | A CQRS-owned model gateway, Vertex from this agent, embeddings on the request |
+| How many services CQR deploys | 17 phase-1 workloads, HLD §9.4 | Four workloads in one hot path. One deployment per poster box |
+| How AI Banking reaches CQR | A2A to `cqrs-orchestrator`, release 2, one skill | MCP from the bank orchestrator. A public REST API on the agent |
+| How the agent reaches tools | One MCP server, then gRPC | In-process tools as the production path. One MCP server per tool |
+| How models are called | `cqrs-model-gateway` to the Neev governance endpoint | Neev credentials on the agent. Vertex from this application. Embeddings on the request |
 | Where vectors live | pgvector on the same Cloud SQL | A separate vector product on day one |
-| Where logs are queried | They are not, on this path | BigQuery in `cqrs-agent` |
-| Other product agents | Left to their teams | CQRS calling FD, loan, or card agents to “complete” a journey |
+| Where logs are queried | Drishti Safe API, and only when the gate returns run | BigQuery in `cqrs-agent` or `cqrs-evidence` |
+| Other product agents | Left to their teams | CQR calling FD, loan, or card agents to complete a journey |

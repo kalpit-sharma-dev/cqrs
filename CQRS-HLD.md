@@ -6,15 +6,15 @@
 | Field | Value |
 |---|---|
 | Document | CQRS High-Level Design (HLD) |
-| Version | 1.2 |
+| Version | 1.3 |
 | Status | Draft for architecture review |
-| Date | 22 October 2026 |
+| Date | 28 October 2026 |
 | Classification | Internal |
 | Product | CQRS — Customer Query Resolution System ("Ask CQR" in MB/NB) |
 | Channels in scope | Mobile Banking app (React Native), Internet Banking (React) — logged-in users (LI). Non-logged-in (NLI) journey is future scope. |
 | Scale baseline | 5.5 crore customers, 1.5 crore daily logins, 65+ backend microservices (MB + NB + Common Services) |
 | Platform | GCP (GKE, BigQuery, Cloud Logging, Pub/Sub, Memorystore Redis, Cloud SQL PostgreSQL + pgvector), **Neev AI Models** (private in-region model API), CRM, ServiceNow, Drishti AI (internal observability platform) |
-| Companion documents | `CQRS-E2E-Architecture.md` (end-to-end diagrams and component inventory), `CQRS-LLD.md` (Low-Level Design), `CQRS-Resolution-Flow.md` (resolution flow diagram), `Autonomous-Banking-AI-Agent-BRD-PRD-HLD-LLD-Blueprint.md` (TJSA parent blueprint v2.4), `TJSA-Golang-Implementation-Plan.md` |
+| Companion documents | `CQRS-LLD.md`, `CQRS-E2E-Architecture.md`, `CQRS-Resolution-Flow.md`, `CQRS-MCP-Microservice-Architecture.md` (deploy map), `CQRS-Agent-Service-Topology.md`, `HDFC-CQRS-Agentic-Architecture.md`, `Autonomous-Banking-AI-Agent-BRD-PRD-HLD-LLD-Blueprint.md`, `TJSA-Golang-Implementation-Plan.md` |
 | Audience | CTO, Head of Mobile Banking, Head of Internet Banking, Enterprise Architecture, AI/ML Architecture, Cyber Security, Risk & Compliance, Production Engineering / SRE (Drishti), Contact Center / CRM, Service Management (ServiceNow), Product Management |
 
 > **Statement labelling.** As in the parent blueprint, every material statement is a **FACT** (from inputs or the estate), a **DESIGN DECISION** (binding unless overturned by governance), an **ASSUMPTION** (must be validated), a **RECOMMENDATION**, or an **OPTION**.
@@ -33,6 +33,7 @@
 | 1.0 | 22 Oct 2026 | Architecture | Review-ready HLD; aligned with TJSA blueprint v2.4 conventions (Go platform, CQRS Query/Command planes, GCP estate) |
 | 1.1 | 22 Oct 2026 | Architecture | Production cost chapter: Neev AI Models token economics, application-log controls, and Cloud Audit **Data Access** log policy for 1.5 crore daily logins (§10.16, §13.2, §20). LLD v1.1 is the implementation of this chapter |
 | 1.2 | 22 Oct 2026 | Architecture | Payment-status gate before any retry advice; immutable customer statement; grievance clock; locale fallback; contact-centre read of the frozen statement; DPDP erasure vs CERT-In retention; RACI (§5.7, §11.7, §16.1, DD-17, DD-18) |
+| 1.3 | 28 Oct 2026 | Architecture | Meeting with Aditi and team. Release 1 is CRM. Release 2 adds the SDK, the custom UI, and A2A from the existing AI Banking orchestrator. The resolution loop is orchestrator, agent, and one MCP server (DD-19, DD-20, DD-21, §9.2, §9.4). DD-01 to DD-18 are unchanged |
 
 ### 0.2 Approvals (to be completed)
 
@@ -85,6 +86,8 @@ CQRS (Customer Query Resolution System) is a **customer-facing autonomous troubl
 5. **Learns continuously** from outcomes, feedback, fingerprints and runbooks (RAG), under human-in-the-loop (HITL) control for ticket verification.
 
 The architecture rests on one non-negotiable separation (**DESIGN DECISION DD-01**): **Drishti is the internal product** (SRE / Dev / QA / Platform / Security / L1–L3) that holds raw logs and infra signals; **CQRS is a thin, stateless, highly cached, customer-safe layer in front of it** that only ever consumes **sanitised** Drishti output. CQRS never queries raw logs, never stores logs, and never exposes internal terms.
+
+**Release order (DD-20).** Release 1 is internal: CRM submits the query and receives the sentence. Release 2 exposes the same engine to customers through the CQR Assistant SDK, a custom UI for customers who are not on AI Banking, and an A2A call from the existing AI Banking orchestrator. The chain in both releases is front end, `cqrs-api` or A2A, `cqrs-orchestrator`, `cqrs-agent`, `cqrs-mcp`, then the tool service (DD-19). Mobile Banking and Net Banking logs are one MCP tool, `get_safe_rca`, selected by FPN (`MBR` or `NB`).
 
 Target outcomes: instant self-resolution for functional issues, first-time-fix improvement for technical issues, fewer avoidable complaints, lower contact-centre load, automatic and accurate CRM/ServiceNow tracking, and a cost envelope that stays flat as logins grow: **80–95 % lower BigQuery/Cloud Logging query cost** than always-on RCA (§12), **Neev AI Models called on a small minority of requests** with hard token caps (§20.4), and **Data Access audit logs off for workload reads** so production logging cannot outgrow the service (§20.6).
 
@@ -280,6 +283,9 @@ The original proposal deck (R-09) showed an in-app post-login AI agent calling E
 | DD-16 | **Production Data Access audit logs (`DATA_READ`) are disabled for CQRS workload identities.** Admin Activity logs stay on. A narrow human/break-glass data-access sink is the only billed audit of reads | At this volume, `DATA_READ` on Cloud SQL, BigQuery, Secret Manager, KMS or Neev logs every read and can exceed the cost of the read itself. GCP bills each log a sink stores | Enabling project-wide Data Access logs "for compliance" and copying them into BigQuery |
 | DD-17 | **On payment modules, CQRS reads transaction status before it advises the customer.** `shouldRetry=true` is legal for a payment only when status is NOT_DEBITED. SUCCESS, REVERSED, PENDING/UNKNOWN, and a status-API failure all force `shouldRetry=false`. Non-payment modules are unaffected | A UI error after UPI/IMPS/NEFT submit often means the debit is done or still in doubt. Telling the customer to pay again creates a second debit | Classifying the error string alone and attaching the catalogue retry sentence |
 | DD-18 | **The sentence shown to the customer is immutable.** Template rollback, paraphrase and later catalogue edits do not rewrite it. "Raise a complaint" starts a grievance clock that dedup does not reset | Ombudsman and contact-centre disputes are about what the customer was told, at what time | Storing only the current template and re-rendering it later |
+| DD-19 | **Orchestrator, agent, and one MCP server are three processes.** `cqrs-orchestrator` owns the case and the deadline. `cqrs-agent` selects tools and is the only MCP client. `cqrs-mcp` exposes the fixed catalogue in §10.5 and calls the owning service over gRPC. The agent holds no database, Drishti, or Neev credential. MCP Streamable HTTP with mTLS is the agent-to-tool hop. The agent cannot add a tool at runtime | Agreed on 28 October 2026 with Aditi and team, aligned to the AI Banking MCP-agent pattern, while keeping DD-06 | An in-process tool registry as the only deployment shape. One MCP server per tool. Runtime tool discovery |
+| DD-20 | **Two audience releases, one engine.** Release 1: CRM calls `cqrs-api` and receives a staff-audience sentence. Release 2: the CQR Assistant SDK, a custom UI, and A2A from the existing AI Banking orchestrator, with customer-audience templates. Every case carries FPN `MBR` or `NB`. That FPN selects which channel Drishti may summarise | About 30 lakh customers are on AI Banking, so a custom UI is required for the rest. CQR does not rebuild the bank entry gateway or the bank-wide orchestrator | A second resolution engine for CRM. Two log APIs, one per channel |
+| DD-21 | **The RCA gate and the rules adapter are code inside `cqrs-decision`, not their own deployments.** Intake, dedup, and the F7 short-circuit live in `cqrs-orchestrator`. `cqrs-model-gateway` remains the only Neev caller (DD-11). Phase-1 deployables are the 17 in §9.4. `cqrs-notify` is release 2 | A 20 ms gate does not justify a hop. A separate Neev credential on intent, guidance, and the indexer would break DD-11 | A network service per HLD box. Neev credentials on more than one deployment |
 
 ---
 
@@ -445,79 +451,103 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    subgraph APP["MB / NB"]
-        SDK["CQR Assistant SDK"]
+    subgraph CALLERS["Callers"]
+        CRM["CRM release 1"]
+        SDK["MB / NB SDK and custom UI release 2"]
+        AOS["AI Banking orchestrator release 2"]
     end
-    subgraph GKE_CQRS["GKE namespace: cqrs (asia-south1, multi-zone)"]
-        GW["cqrs-gateway"]
-        INTAKE["cqrs-intake"]
-        INTENT["cqrs-intent"]
-        RES["cqrs-resolution<br/>(ReAct orchestrator)"]
-        GATE["cqrs-rca-gate"]
-        EXPL["cqrs-explain"]
-        TICKET["cqrs-ticket"]
-        KNOW["cqrs-knowledge"]
-        RULES["cqrs-rules"]
+    subgraph GKE_CQRS["GKE namespace: cqrs"]
+        API["cqrs-api"]
+        ORCH["cqrs-orchestrator"]
+        AG["cqrs-agent"]
+        MCP["cqrs-mcp"]
+        INT["cqrs-intent"]
+        CTX["cqrs-context"]
+        DEC["cqrs-decision"]
+        KN["cqrs-knowledge"]
+        EV["cqrs-evidence"]
+        HL["cqrs-health"]
+        GD["cqrs-guidance"]
+        MGW["cqrs-model-gateway"]
+        TK["cqrs-tickets"]
         LEARN["cqrs-learning"]
-        PROJ["cqrs-projection-workers"]
+        PROJ["cqrs-projections"]
         ADMIN["cqrs-admin"]
-        MGW["model-gateway"]
     end
-    subgraph GKE_DR["GKE namespace: drishti (internal)"]
-        SAFE["drishti-safe-api<br/>(Safe Abstraction Layer)"]
+    subgraph GKE_DR["GKE namespace: drishti"]
+        SAFE["drishti-safe-api"]
         DRE["drishti-rca-engine"]
     end
-    subgraph DATA["Managed data services"]
-        PG[("Cloud SQL PostgreSQL<br/>+ pgvector")]
-        RD[("Memorystore Redis")]
+    subgraph DATA["Managed data"]
+        PG[("Cloud SQL + pgvector")]
+        RD[("Redis")]
         PS["Pub/Sub"]
-        BQS[("BigQuery<br/>cqrs_summary dataset")]
-        BQR[("BigQuery raw logs<br/>(Drishti only)")]
-        CLG[("Cloud Logging")]
-        SM["Secret Manager"]
-        VX["Neev AI Models<br/>(private in-region API)"]
+        BQS[("BigQuery summary")]
+        BQR[("BigQuery raw, Drishti only")]
+        VX["Neev AI Models"]
     end
-    CRM["CRM"]
     SNOW["ServiceNow"]
-    CS["Common Services /<br/>MB-NB backends"]
+    CS["Status and rules APIs"]
 
-    SDK -->|HTTPS| GW
-    GW --> INTAKE --> INTENT --> RES
-    RES --> GATE
-    RES --> RULES --> CS
-    RES --> KNOW --> PG
-    GATE -->|"only if triggered"| SAFE
-    SAFE --> DRE
-    DRE --> BQR & CLG
-    RES --> EXPL --> MGW --> VX
-    RES --> TICKET
-    TICKET --> PS
-    PS --> TICKET
-    TICKET --> CRM & SNOW
-    RES --> RD
-    GW --> RD
+    CRM -->|HTTPS| API
+    SDK -->|HTTPS| API
+    AOS ==>|A2A| ORCH
+    API --> ORCH --> AG -->|MCP| MCP
+    MCP --> INT & CTX & DEC & KN & EV & HL & GD & MGW & TK
+    EV -->|"gate open"| SAFE --> DRE --> BQR
+    CTX --> CS
+    DEC --> CS
+    MGW --> VX
+    KN --> PG
+    TK --> PS --> TK
+    TK --> CRM & SNOW
     PROJ --> BQS
     PROJ --> PG
     LEARN --> PG
-    PS --> LEARN
     ADMIN --> PG
-    GKE_CQRS --> SM
+    HL --> RD
 ```
 
 ### 9.3 Mapping to the 10-stage resolution-flow poster (R-06)
 
-| Poster stage | Logical component(s) |
+| Poster stage | Deployable (DD-19) |
 |---|---|
-| 1 Mobile Banking App / Net Banking | CQR Assistant SDK |
-| 2 CQRS API Gateway | cqrs-gateway (auth, rate limit, fraud checks, validation & enrichment, routing) |
-| 3 Intent Detection Engine | cqrs-intake + cqrs-intent (NLP & text analysis, module classification, issue type, context extraction, customer profile & history) |
-| 4 Safe RCA Fetch | cqrs-rca-gate + Drishti Safe API (query optimised log summaries, error patterns from Vector DB, runbooks, service health, sanitised RCA) |
-| 5 Resolution Engine | cqrs-resolution + cqrs-rules (business rules, RCA analysis, next best action, explanation, ticket decision) |
-| 6 Functional or Technical? | cqrs-intent decision + resolution decision tree |
-| 7 Error Classification (known / unknown) | fingerprint lookup in summary tables |
-| 8 Supporting Data Sources | BigQuery summary tables, Cloud Logging (via Drishti), GKE health (via Drishti), Knowledge Base & Runbooks |
-| 9 Ticketing Systems | cqrs-ticket → CRM + ServiceNow |
-| 10 Customer-Safe Output | cqrs-explain + SDK rendering |
+| 1 Mobile Banking App / Net Banking | Release 2: CQR Assistant SDK and the custom UI. Release 1 caller is CRM |
+| 2 CQRS API Gateway | `cqrs-api`. Device risk and bot scoring stay on the bank edge |
+| 3 Intent Detection Engine | `cqrs-orchestrator` for intake, then `cqrs-intent` and `cqrs-context` through MCP |
+| 4 Safe RCA Fetch | `cqrs-decision` runs C1–C7 / F1–F7. `cqrs-evidence` calls Drishti only when the gate returns run. `cqrs-knowledge` and `cqrs-health` are the other evidence tools |
+| 5 Resolution Engine | `cqrs-agent` plans. `cqrs-decision` applies rules and the next action |
+| 6 Functional or Technical? | `cqrs-intent` plus `cqrs-decision` |
+| 7 Error Classification (known / unknown) | `cqrs-knowledge` fingerprint and pattern search |
+| 8 Supporting Data Sources | Drishti for raw logs. `cqrs-projections` for summary tables. `cqrs-knowledge` for runbooks |
+| 9 Ticketing Systems | `cqrs-tickets` to CRM and ServiceNow |
+| 10 Customer-Safe Output | `cqrs-guidance`. Neev paraphrase, when flagged, goes through `cqrs-model-gateway` |
+
+### 9.4 Phase-1 deployables (DD-21)
+
+Seventeen workloads. `cqrs-notify` is the eighteenth and ships only in release 2. The SDK is a client.
+
+| # | Deployable | Owns |
+|---|---|---|
+| 1 | `cqrs-api` | Query plane `/v1/cqrs/q/**` and command plane `/v1/cqrs/c/**`. Was `cqrs-gateway` |
+| 2 | `cqrs-orchestrator` | Case, dedup, F7 short-circuit, deadline. Was `cqrs-intake` plus the workflow half of `cqrs-resolution` |
+| 3 | `cqrs-agent` | Bounded loop. Only MCP client. Was the loop half of `cqrs-resolution` |
+| 4 | `cqrs-mcp` | Fixed tool catalogue. One server |
+| 5 | `cqrs-intent` | Catalogue, fingerprint, in-process classifier |
+| 6 | `cqrs-context` | Ownership check and the DD-17 status read |
+| 7 | `cqrs-knowledge` | pgvector over sanitised chunks |
+| 8 | `cqrs-evidence` | Drishti Safe API client. Was the safe-RCA client |
+| 9 | `cqrs-health` | Redis snapshot of service and partner-bank health |
+| 10 | `cqrs-decision` | Rules adapter and the RCA gate. Was `cqrs-rules` and `cqrs-rca-gate` |
+| 11 | `cqrs-guidance` | Templates, forbidden terms, frozen sentence. Was `cqrs-explain` |
+| 12 | `cqrs-model-gateway` | Only Neev caller. Was `model-gateway` |
+| 13 | `cqrs-tickets` | Outbox, HITL, CRM, ServiceNow. Was `cqrs-ticket` |
+| 14 | `cqrs-learning` | Feedback and pattern promotion |
+| 15 | `cqrs-projections` | Summary-table job. The only BigQuery identity. Was `cqrs-projection-workers` |
+| 16 | `cqrs-indexer` | Batch embeddings through the model gateway |
+| 17 | `cqrs-admin` | Catalogue, templates, flags, kill switch, banner, HITL API |
+
+`drishti-safe-api` stays in the Drishti namespace (DD-02). It is not one of the seventeen.
 
 ---
 
@@ -532,17 +562,17 @@ Each component lists: purpose, responsibilities, inputs/outputs, key interfaces,
 - **Interfaces:** `POST /v1/cqrs/q/resolve`, `GET /v1/cqrs/q/resolutions/{id}`, `GET /v1/cqrs/q/status-banner`, `POST /v1/cqrs/c/tickets`, `GET /v1/cqrs/q/tickets/{ref}`, `POST /v1/cqrs/c/feedback`.
 - **Failure behaviour:** if CQRS is unreachable, show the app's standard error with "Try again" and an offline "Raise a complaint" link; never block the banking flow.
 
-### 10.2 CQRS API Gateway (`cqrs-gateway`)
+### 10.2 CQRS API Gateway (`cqrs-api`, formerly `cqrs-gateway`)
 
-- **Purpose:** secure, scalable entry point behind the existing edge chain.
+- **Purpose:** secure, scalable entry point behind the existing edge chain. Release 1 caller is CRM. Release 2 callers are the SDK and the custom UI. Device risk stays on the bank edge.
 - **Responsibilities:** authentication (channel JWT/OAuth token validation; mTLS inside the mesh); request validation and enrichment (schema, module, app version normalisation); **PII masking** before anything is logged; **rate limiting & throttling** (per customer, per device, per module, global); **fraud guard** (velocity anomalies, scripted abuse, blocked devices, suspicious patterns handed to the fraud service); routing to Query vs Command plane; correlation ID enforcement (reject if absent, never generate silently in production).
 - **State:** Redis token buckets; deny lists.
 - **Scaling:** HPA on RPS and CPU; stateless.
 - **Failure behaviour:** Redis down → local fallback limiter with conservative limits; auth service down → reject with retryable 503 (never bypass auth).
 
-### 10.3 Query Intake Service (`cqrs-intake`)
+### 10.3 Query Intake Service (inside `cqrs-orchestrator`, formerly `cqrs-intake`)
 
-- **Purpose:** lightweight, horizontally scalable ingestion of resolution requests.
+- **Purpose:** lightweight ingestion of resolution requests. This is a package of `cqrs-orchestrator`, not a separate deployment (DD-21).
 - **Responsibilities:** persist the request (masked) with status `RECEIVED`; de-duplicate by `(correlationId, errorCode)` within a short window; **duplicate cached result** short-circuit (F7); normalise metadata; publish `cqrs.resolution.requested` for analytics; hand off to intent classification synchronously.
 - **Outputs:** `resolution_request` row; `resolutionId`.
 
@@ -562,8 +592,9 @@ Each component lists: purpose, responsibilities, inputs/outputs, key interfaces,
 ### 10.5 Resolution Engine — Autonomous CQRS Agent (`cqrs-resolution`)
 
 - **Purpose:** the "brain" of CQRS (customer-facing). Borrowed from Drishti's ReAct agent pattern ("plan → act → observe → repeat"), adapted for MB/NB and bounded.
+- **Deployment (DD-19):** `cqrs-orchestrator` persists the case and stops the loop at three iterations. `cqrs-agent` chooses the next tool. `cqrs-mcp` invokes it. The logical roles below are not separate agents and they do not call one another.
 - **Responsibilities:** invoke sanitised Drishti signals (through the gate), apply MB business rules, cool-off periods, account rules and channel rules; determine next-best action; decide whether a ticket is needed; convert functional failures to customer-friendly explanations; convert technical disruptions to "system issue" messaging; map RCA categories to customer actions (retry, wait, cancel).
-- **Sub-agents (logical roles inside the orchestrator, FACT R-01):**
+- **Sub-agents (logical roles, FACT R-01). Each tool is an MCP method whose owner is named in §9.4:**
 
 | Sub-agent | Role | Tools |
 |---|---|---|
@@ -584,13 +615,13 @@ Each component lists: purpose, responsibilities, inputs/outputs, key interfaces,
 | Functional validation | `business_rule_engine` (cooling periods, memos, limits) | `business_rule_engine` |
 | Final action | `propose_crm_ticket`, `propose_snow_ticket`, `propose_customer_resolution` | Same names; outputs go to Ticket Orchestrator / Response Composer |
 
-- **ReAct loop (bounded):** Plan (identify issue type) → Act (rules, pattern search, gate/RCA, health summary) → Observe (evaluate data) → Repeat (max 3 iterations, wall-clock budget) → Resolve (customer response or ticket) → Learn (store evidence). The loop calls tools. It does not call Neev. Token spend is confined to `model-gateway` (§10.16). Embeddings are refreshed by the batch job, not inside the loop.
+- **ReAct loop (bounded):** Plan (identify issue type) → Act (rules, pattern search, gate/RCA, health summary) → Observe (evaluate data) → Repeat (max 3 iterations, wall-clock budget) → Resolve (customer response or ticket) → Learn (store evidence). Each Act is an MCP call. Tools inside one iteration may run in parallel and still count as one iteration. The loop does not call Neev. Token spend is confined to `cqrs-model-gateway` (§10.16). Embeddings are refreshed by `cqrs-indexer`, not inside the loop. One `get_safe_rca` per case. FPN on the case selects Mobile Banking or Net Banking inside that tool.
 - **State:** none between requests; per-request context in memory; caches in Redis.
 - **Failure behaviour:** any tool timeout → degrade to the best safe response available (template by category) and flag `degraded=true` in audit.
 
-### 10.6 RCA Trigger Gate (`cqrs-rca-gate`)
+### 10.6 RCA Trigger Gate (inside `cqrs-decision`, formerly `cqrs-rca-gate`)
 
-- **Purpose:** implement the exact decision logic that runs **before** any expensive RCA (BigQuery + Cloud Logging), optimised for cost and throughput at 5.5 crore customers (R-04).
+- **Purpose:** implement the exact decision logic that runs **before** any expensive RCA (BigQuery + Cloud Logging), optimised for cost and throughput at 5.5 crore customers (R-04). The gate is code and tests inside `cqrs-decision`. MCP exposes it as part of `decide`. It is not its own Deployment (DD-21).
 - **Inputs:** `IntentDecision`, fingerprint, failure frequency window (Redis), `kubernetes_status` / `service_health_summary`, `partner_bank_status`, correlation-anomaly flags, anomaly-detection flags from Drishti summaries, customer "request support" flag.
 - **Output:** `RCADecision {run: bool, severity: NORMAL|HIGH, reasons: [C1..C7] | suppressedBy: [F1..F7]}`.
 - Full logic in §12.
@@ -616,7 +647,7 @@ Each component lists: purpose, responsibilities, inputs/outputs, key interfaces,
 
 **Failure behaviour:** schema or forbidden-term validation failure → the object is dropped, `SANITIZE_FAILED` is returned, CQRS uses the generic safe message for the category, and an internal alert is raised. **Fail closed.**
 
-### 10.9 Customer Error Explanation Engine / Response Composer (`cqrs-explain`)
+### 10.9 Customer Error Explanation Engine / Response Composer (`cqrs-guidance`, formerly `cqrs-explain`)
 
 - **Purpose:** convert internal RCA / decisions into customer-safe language; generate the final response.
 - **Inputs:** resolution decision, Safe RCA Object, template catalogue, locale, channel.
@@ -632,12 +663,12 @@ Each component lists: purpose, responsibilities, inputs/outputs, key interfaces,
 
 Message catalogue and forbidden terms in Appendix A and B.
 
-### 10.10 Business Rules Engine client (`cqrs-rules`)
+### 10.10 Business Rules Engine client (inside `cqrs-decision`, formerly `cqrs-rules`)
 
-- **Purpose:** functional validation using the MB/NB functional rules DB (cooling periods, limits, account & transaction rules, module-specific rules, error → functional mapping, next-best-action rules).
+- **Purpose:** functional validation using the MB/NB functional rules DB (cooling periods, limits, account and transaction rules, module-specific rules, error to functional mapping, next-best-action rules). Called through the MCP tool `decide`.
 - **Implementation:** adapter to the existing MB/NB rule services through Common Services; local cache (Redis, short TTL) of static rule tables; versioned rule snapshots for audit.
 
-### 10.11 Ticket Orchestrator (`cqrs-ticket`) with HITL
+### 10.11 Ticket Orchestrator (`cqrs-tickets`, formerly `cqrs-ticket`) with HITL
 
 - **Purpose:** create and track CRM cases and ServiceNow incidents when required; never on the hot path.
 - **Decision (FACT R-02/R-05):** Functional issue → no ticket. Technical issue (unknown / severity high) → **auto CRM + SNOW**. System-wide outage → **auto SNOW critical alert** + banner; customer tickets de-duplicated against the incident.
@@ -668,9 +699,9 @@ Message catalogue and forbidden terms in Appendix A and B.
 - Build/refresh the T-2 read models in PostgreSQL from BigQuery summary tables (15-minute heartbeat incremental roll-ups) and from Pub/Sub events: `error_summary`, `error_fingerprint`, `module_failure_rollup`, `partner_bank_status`, `service_health_summary`, `correlation_lookup`, `kubernetes_status` (sanitised health flags only).
 - Every job is partition-pruned and capped with `maximum_bytes_billed` (§20.7). Projections do not scan raw log tables.
 
-### 10.16 Model Gateway — Neev AI Models (`model-gateway`)
+### 10.16 Model Gateway — Neev AI Models (`cqrs-model-gateway`)
 
-- **Purpose:** the only component allowed to call **Neev AI Models**. Neev is the bank's approved model platform, reached over a private in-region API (Private Service Connect or an in-VPC endpoint). CQRS does not call a public model endpoint, and no other service holds Neev credentials.
+- **Purpose:** the only component allowed to call **Neev AI Models**. Neev is the bank's approved model platform, reached over a private in-region API (Private Service Connect or an in-VPC endpoint). CQRS does not call a public model endpoint, and no other service holds Neev credentials. `cqrs-intent`, `cqrs-guidance`, and `cqrs-indexer` call this gateway over gRPC. They do not call Neev.
 - **Operations:** `Classify` (Tier S, small model, enum/JSON only), `Paraphrase` (Tier G, only when the paraphrase flag is on), `Embed` (batch, never on the customer request path).
 - **Call ladder (DD-15):** error catalogue → business rules → known fingerprint → in-process classifier → exact prompt cache → semantic cache → Neev. Any step that is confident stops the ladder. The ReAct loop in §10.5 calls tools; it does **not** call Neev on each iteration.
 - **Token contract:** hard input and output caps enforced in the adapter before the HTTP call; `temperature=0`; one candidate; one schema-repair retry then template fallback (a retry is a second billed call). Static system prompt is a Neev cached prefix when the platform supports context caching, so the repeated prefix is billed at the cache-read rate.
@@ -688,40 +719,45 @@ Message catalogue and forbidden terms in Appendix A and B.
 ```mermaid
 sequenceDiagram
     autonumber
-    actor C as Customer (MB/NB)
-    participant GW as CQRS API Gateway
-    participant AG as CQRS Agent (Resolution Engine)
-    participant SAL as Safe Sanitization Layer
-    participant DR as Drishti RCA Engine (internal)
-    participant BQ as BigQuery
-    participant CL as Cloud Logging
-    participant K8 as Kubernetes (GKE)
-    participant CRM as CRM
-    participant SN as ServiceNow
+    actor C as CRM or customer
+    participant API as cqrs-api
+    participant OR as cqrs-orchestrator
+    participant AG as cqrs-agent
+    participant MCP as cqrs-mcp
+    participant DEC as cqrs-decision
+    participant EV as cqrs-evidence
+    participant SAL as drishti-safe-api
+    participant DR as Drishti RCA
+    participant GD as cqrs-guidance
+    participant TK as cqrs-tickets
 
-    C->>GW: Submit query / failure (transactionId, errorCode, module, message, deviceInfo, correlationId)
-    GW->>AG: Validated request (sanitized payload)
-    AG->>AG: Analyze request (intent, customer context)
-    AG->>SAL: Request RCA (transactionId, errorCode, correlationId) — only if RCA gate says run
-    SAL->>DR: Forward (internal)
-    DR->>BQ: Query transaction & interface logs (filtered by time, correlationId)
-    BQ-->>DR: Logs & error data
-    DR->>CL: Fetch application & nginx logs (error patterns, log samples)
-    CL-->>DR: Relevant log entries
-    DR->>K8: Check workload health (pod status, deployments, recent events)
-    K8-->>DR: Workload status
-    DR-->>SAL: RCA result (internal details: root cause, error category, impacted service, runbook reference, severity)
-    SAL-->>AG: Sanitized output (customer-safe reason, guidance, action, ticket flag)
-    AG->>AG: Resolution decision (functional vs technical, next best action)
-    alt Ticket required
-        AG->>CRM: Create CRM ticket (customer details, issue summary, sanitized RCA)
-        CRM-->>AG: CRM ticket ID (e.g., CRM123456)
-        AG->>SN: Create ServiceNow incident (reference CRM ticket)
-        SN-->>AG: ServiceNow ticket ID (e.g., INC789101)
+    C->>API: Issue, FPN, correlationId, transactionId
+    API->>OR: Validated request
+    OR->>AG: Open episode
+    AG->>MCP: classify, context, pattern, health
+    MCP->>DEC: decide, includes the RCA gate
+    alt Gate returns run
+        AG->>MCP: get_safe_rca
+        MCP->>EV: gRPC
+        EV->>SAL: Safe API
+        SAL->>DR: Internal only
+        DR-->>SAL: Internal RCA
+        SAL-->>EV: Safe RCA Object
+        EV-->>AG: Safe object, or SANITIZE_FAILED
+    else Gate suppresses
+        DEC-->>AG: run false
     end
-    AG-->>GW: Customer response (message, next steps, ticket info if applicable)
-    GW-->>C: Display resolution — e.g., "Your payment could not be processed due to insufficient balance. Please add funds and try again."
-    GW-->>C: Show ticket confirmation — "We have created a ticket for your issue. Reference ID: CRM123456. We will keep you updated."
+    AG->>MCP: render_guidance
+    MCP->>GD: gRPC
+    GD-->>AG: Frozen sentence
+    opt Ticket required
+        AG->>MCP: propose_ticket
+        MCP->>TK: Outbox
+        TK-->>AG: Provisional reference
+    end
+    AG-->>OR: Episode result
+    OR-->>API: Sentence and reference
+    API-->>C: Staff or customer sentence
 ```
 
 Legend from the poster: 1 Customer query → 2 Intelligent analysis → 3 Deep RCA (internal) → 4 Safe & customer-friendly → 5 Ticketing (if needed) → 6 Instant resolution.
@@ -781,7 +817,7 @@ Example final outputs: Functional — "Your balance is insufficient for this tra
 
 ### 11.5 Agentic flow (R-09, "Prospective flow — CQR agentic flow")
 
-Understand (intent, channel, issue date, issue type) → Plan (choose next best tool/agent) → Act (fetch history, transactions, evidence — sanitised) → Verify (completeness, policy, confidence) → Resolve (draft resolution) → *Need further investigation?* → Raise CRM ticket → Learn / Log (outcome, audit trail, dashboard).
+CRM or the channel calls `cqrs-api`. The orchestrator opens the case. The agent plans. MCP calls `classify_issue`, `get_context`, `search_known_pattern`, and `get_service_health` in parallel. `decide` applies rules, the payment gate, and C1–C7 / F1–F7. `get_safe_rca` runs only when the gate returns run. `render_guidance` freezes the sentence. `propose_ticket` writes the outbox when DD-09 requires it. Learning consumes the completion event. The agent never calls another product agent. An origination intent returns `OUT_OF_SCOPE` so the AI Banking orchestrator can route it.
 
 ### 11.6 Async and degraded paths
 
@@ -792,7 +828,7 @@ Understand (intent, channel, issue date, issue type) → Plan (choose next best 
 
 ### 11.7 Payment status before advice (DD-17)
 
-Payment modules are UPI, IMPS, NEFT, RTGS, fund transfer, cards and bill pay. For these, `cqrs-resolution` calls the existing MB/NB **transaction-status API** (read-only) before the response composer runs. CQRS does not post a payment, reverse a payment, or read core banking directly.
+Payment modules are UPI, IMPS, NEFT, RTGS, fund transfer, cards and bill pay. For these, `cqrs-context` calls the existing MB/NB **transaction-status API** (read-only) before `cqrs-guidance` runs. The call is the MCP tool `get_context`. CQRS does not post a payment, reverse a payment, or read core banking directly.
 
 ```mermaid
 flowchart LR
@@ -1091,6 +1127,16 @@ Business rules (cooling periods, limits, memos, KYC status), customer context (r
 
 Sync for the customer-facing read path with strict time budgets; async for all writes (tickets, feedback, learning); circuit breakers per dependency; bulkheads per module; idempotency keys on every command; schema registry for Pub/Sub; contract tests (consumer-driven) for CRM, SNOW and Drishti Safe API.
 
+| Hop | Protocol |
+|---|---|
+| CRM, custom UI, SDK → `cqrs-api` | HTTPS JSON. Query `/v1/cqrs/q/**`, command `/v1/cqrs/c/**`. Header `X-FPN` is `MBR` or `NB` |
+| AI Banking orchestrator → `cqrs-orchestrator` | A2A over mTLS. Release 2 only. One skill: resolve a CQRS issue. CQR does not call FD, RD, deposits, fund transfer, statement, home loan, or credit card |
+| `cqrs-api` → orchestrator, orchestrator → agent, MCP → tool services, intent and guidance → model gateway | gRPC, mTLS |
+| `cqrs-agent` → `cqrs-mcp` | MCP Streamable HTTP, mTLS. The agent is the only client |
+| `cqrs-model-gateway` → Neev | HTTPS to the governance host. The only Neev credential |
+| `cqrs-evidence` → Drishti Safe API | The contract in §14.1 |
+| `cqrs-tickets` → CRM and ServiceNow | HTTPS, OAuth client credentials, outbox |
+
 ---
 
 ## 15. Security architecture
@@ -1106,7 +1152,7 @@ flowchart LR
         E["GLB · WAF · NGINX · ALB · Istio ingress"]
     end
     subgraph Z2["Zone 2 — CQRS (customer-facing, sanitised data only)"]
-        G["cqrs-gateway"] --> S["CQRS services"]
+        G["cqrs-api"] --> S["orchestrator, agent, MCP, tools"]
     end
     subgraph Z3["Zone 3 — Safe Abstraction Layer (trust boundary)"]
         SAL["drishti-safe-api (sanitizer)"]
@@ -1574,10 +1620,12 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 
 ## 24. Phased rollout (capability-based)
 
+Audience releases (DD-20) wrap the capability phases below. Release 1 (CRM) can ship capability 0 and 1, and capability 2 once Drishti and CRM are signed. Release 2 is the SDK, the custom UI, A2A, and `cqrs-notify`. It is the same engine.
+
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| 0 — Foundation | Correlation-ID audit; error catalogue & safe-message catalogue v1; Safe API contract + stub; summary tables; gateway, intake, intent, explain (templates only); SDK in MB for UPI; HITL console skeleton; Neev stub; Data Access exemptions; log-sink exclusions; token-budget service; transaction-status client with the DD-17 matrix | Leak tests green; P95 budgets met in pre-prod; catalogue approved; load test shows zero calls to production Neev; data-access ingestion within the ceiling; pending/unknown/status-down cases never set `shouldRetry` |
-| 1 — Functional + known technical | Business-rules client; fingerprint lookups; known-technical guidance; banner; feedback; NB SDK | ≥ 70 % functional self-resolution in pilot cohort; 0 leaks |
+| 0 — Foundation | Correlation-ID audit; error catalogue and safe-message catalogue v1; Safe API contract plus stub; summary tables; `cqrs-api`, `cqrs-orchestrator`, `cqrs-agent`, `cqrs-mcp`, `cqrs-intent`, `cqrs-decision`, `cqrs-guidance` (templates only); CRM caller for a known error; HITL console skeleton; Neev stub on `cqrs-model-gateway`; Data Access exemptions; log-sink exclusions; transaction-status client with the DD-17 matrix | Leak tests green; P95 budgets met in pre-prod; catalogue approved; load test shows zero calls to production Neev; data-access ingestion within the ceiling; pending/unknown/status-down cases never set `shouldRetry` |
+| 1 — Functional + known technical | Rules adapter inside `cqrs-decision`; fingerprint lookups; known-technical guidance; banner; feedback. SDK stays release 2 | ≥ 70 % functional self-resolution in the CRM pilot cohort; 0 leaks |
 | 2 — Sanitised RCA + ticketing | RCA gate; Drishti Safe API live; CRM + SNOW orchestration with HITL; async path; dedup | Ticket accuracy ≥ 95 %; RCA bytes billed and Neev INR inside the daily ceilings |
 | 3 — Learning + scale-out | Learning service; pattern promotion; multilingual; all modules; DR drill; Operations insights | SLOs met at full traffic; DR RTO/RPO proven |
 | Roadmap | NLI journey; Variant 2 (Admin Portal persona); corrective actions via Action Registry; more channels | — |
@@ -1590,7 +1638,7 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 |---|---|---|
 | FR-01, FR-02 | SDK, cqrs-gateway, cqrs-intake | 10.1–10.3 |
 | FR-03 | cqrs-intent, cqrs-rules, summary tables | 10.4 |
-| FR-04, FR-05 | cqrs-resolution, cqrs-explain | 10.5, 10.9 |
+| FR-04, FR-05 | cqrs-orchestrator, cqrs-agent, cqrs-mcp, cqrs-guidance | 9.4, 10.5, 10.9 |
 | FR-06 | cqrs-rca-gate | 10.6, 12 |
 | FR-07 | Safe RCA client, drishti-safe-api | 10.7, 10.8, 14.1 |
 | FR-08 | cqrs-explain, validators | 10.9, 15.2 |

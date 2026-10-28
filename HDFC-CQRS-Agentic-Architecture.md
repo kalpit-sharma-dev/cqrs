@@ -2,7 +2,9 @@
 
 Mermaid rendering of the reference poster: **Agentic Architecture with CQRS, GCP, NEEV AI, banking grade** (5.5+ crore customers).
 
-The poster is one canvas. It is drawn here as separate views so each layer stays readable: system context, the CQRS agent, NEEV, the data stores, core systems, then security and GCP. Every box on the poster is in one of these views. Nothing is renamed.
+The poster is one canvas. It is drawn here as separate views so each layer stays readable: system context, the CQRS agent, NEEV, the data stores, core systems, then security and GCP. Every box on the poster is in one of these views. Nothing on the poster is renamed.
+
+The CQRS Agent box is implemented as the seventeen phase-1 workloads in HLD §9.4: `cqrs-api`, `cqrs-orchestrator`, `cqrs-agent`, one MCP server, and the tool services. The Entry Gateway and the Agent Orchestrator on this poster stay bank platforms. Release 2 calls CQR from that orchestrator over A2A. CQR does not call the FD, RD, deposits, fund transfer, or statement agents.
 
 | Arrow | Meaning |
 |---|---|

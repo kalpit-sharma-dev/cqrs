@@ -14,7 +14,7 @@
 | Logs | Mobile Banking and Net Banking through **one** MCP tool. The tool’s backend is Drishti. |
 | Scale baseline | 5.5 crore customers, 1.5 crore daily logins. CQR is invoked for issues that CRM or the orchestrator route here, not for every login. “10 million daily journeys” is a platform figure, not a CQR request rate. |
 
-The 28 October meeting fixed the chain: **front end → orchestration → agent → MCP → tools and databases.** It does not replace `CQRS-HLD.md` or `CQRS-LLD.md`. Those stay the product and contract documents. This file is the deploy map from those documents onto the chain the meeting agreed.
+The 28 October meeting fixed the chain: **front end → orchestration → agent → MCP → tools and databases.** That chain is now DD-19, DD-20, and DD-21 in `CQRS-HLD.md` v1.3, the service catalogue in `CQRS-LLD.md` v1.3, and the diagrams in `CQRS-E2E-Architecture.md` v1.1. This file is the same map, written as the review note.
 
 ---
 
@@ -24,22 +24,19 @@ The first draft of this file was written from the meeting notes. It had not been
 
 | Document | What this file takes from it |
 |---|---|
-| `CQRS-HLD.md` | Binding product design. Principles P1–P10. Decisions DD-01 to DD-18. RCA gate C1–C7 and suppressors F1–F7. Cases A–D. Payment rule DD-17. Frozen sentence and grievance clock DD-18. Query and command planes. P95 budgets in §17.2. Cost model in §20, including the Neev ladder and `DATA_READ` off. Capability phases in §24. |
-| `CQRS-LLD.md` | APIs, DDL, Redis keys, Pub/Sub events, state machines, Go module layout, forbidden-term tests. The process list in LLD §2 is remapped in the table below. The behaviour of each component stays. |
-| `CQRS-E2E-Architecture.md` | Data contracts, trust boundaries, walkthroughs, threat model. §13.3 abuse controls stay: step cap, no tool calls the parent, ownership check, schema-or-discard. |
+| `CQRS-HLD.md` v1.3 | Binding product design. Principles P1–P10. Decisions DD-01 to DD-21. RCA gate C1–C7 and suppressors F1–F7. Cases A–D. Payment rule DD-17. Frozen sentence and grievance clock DD-18. The MCP chain is DD-19. Query and command planes. P95 budgets in §17.2. Cost model in §20. Capability phases in §24. |
+| `CQRS-LLD.md` v1.3 | APIs, DDL, Redis keys, Pub/Sub events, state machines, Go module layout, forbidden-term tests. LLD §2 is the same 17-workload catalogue as HLD §9.4. |
+| `CQRS-E2E-Architecture.md` v1.1 | Data contracts, trust boundaries, walkthroughs, threat model. §13.2 now states the MCP and A2A hops. §13.3 abuse controls stay: step cap, no tool calls the parent, ownership check, schema-or-discard. |
 | `CQRS-Resolution-Flow.md` | The ten poster stages. Each stage has an owner in the map below. |
 | `HDFC-CQRS-Agentic-Architecture.md` | Poster transcription. Entry gateway, bank orchestrator, FD, RD, deposits, fund transfer, statement, NEEV, and the GCP boxes are estate context. CQR does not build them. |
-| `CQRS-Agent-Service-Topology.md` | Estate boundary and cost controls. The “four workloads” and “do not add MCP” lines are withdrawn. |
+| `CQRS-Agent-Service-Topology.md` | Communication matrix and estate boundary, updated to the 17 workloads. |
 | `TJSA-Golang-Implementation-Plan.md` and `Autonomous-Banking-AI-Agent-BRD-PRD-HLD-LLD-Blueprint.md` | Wider autonomous-banking plan (different volume, an action registry, a graph store). Background only. CQR v1 still does not write to core banking. That plan is not a second CQR service list. |
 | `README.md` | Repository title. No design content. |
 | `WhatsApp Image 2026-10-22 at 3.34.18 PM (1).pdf` | Source image already transcribed into the HLD and the resolution-flow note. |
 
 Two earlier lines are withdrawn because the meeting decided otherwise:
 
-| Earlier line | Where | What stands now |
-|---|---|---|
-| MCP is not on the customer path. A2A is not used. | E2E §13.2 | Inside CQR the agent calls one MCP server. Phase 2, the existing AI Banking orchestrator calls `cqrs-orchestrator` over A2A. Tool discovery at runtime is still forbidden (DD-06). |
-| Four workloads, packages in one process, no MCP. | Topology §1 and §3.2 | The meeting asked for independently deployable services on this chain. Safety rules from the HLD are not collapsed away to pay for that. |
+Those two lines used to live in E2E §13.2 and in the topology note. Both files now state DD-19: one MCP server, and A2A only from the AI Banking orchestrator in release 2. Tool discovery at runtime stays forbidden (DD-06).
 
 ### 0.1 Where each existing component goes
 
