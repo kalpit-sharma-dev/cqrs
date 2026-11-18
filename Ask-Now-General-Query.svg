@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 1720" font-family="Inter, Helvetica, Arial, sans-serif">
+  <style>
+    .card { fill: #ffffff; }
+    .b { stroke: #3e6fb5; stroke-width: 1.6; }
+    .p { stroke: #d4537e; stroke-width: 1.6; }
+    .h { font-size: 15px; font-weight: 650; fill: #1c2430; }
+    .s { font-size: 12px; fill: #3d4a57; }
+    .lab { font-size: 11px; fill: #5c6b7a; }
+    .edge { fill: none; stroke: #3d4a57; stroke-width: 1.4; }
+  </style>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 8 5 L 0 8.8 z" fill="#3d4a57"/>
+    </marker>
+  </defs>
+  <rect width="960" height="1720" fill="#f7f8fa"/>
+
+  <rect class="card b" x="36" y="24" width="560" height="118" rx="14"/>
+  <text class="h" x="56" y="52">Ask Now</text>
+  <text class="s" x="56" y="74">Logged-in Mobile Banking and Net Banking popup.</text>
+  <text class="s" x="56" y="94">CRM staff in release 1. The customer types a general question.</text>
+  <text class="s" x="56" y="114">Priority path. Non-logged-in help is a later release.</text>
+
+  <rect class="card p" x="620" y="24" width="304" height="118" rx="14"/>
+  <text class="h" x="640" y="52">AI Banking</text>
+  <text class="s" x="640" y="74">Release 2. One A2A link.</text>
+  <text class="s" x="640" y="94">A general query stays in Ask Now.</text>
+  <text class="s" x="640" y="114">Origination returns to this orchestrator.</text>
+
+  <rect class="card b" x="180" y="176" width="600" height="78" rx="14"/>
+  <text class="h" x="200" y="206">Logged-in session</text>
+  <text class="s" x="200" y="228">Mobile Banking or Net Banking product. Auth down rejects the call.</text>
+
+  <rect class="card b" x="180" y="286" width="600" height="86" rx="14"/>
+  <text class="h" x="200" y="316">cqrs-api</text>
+  <text class="s" x="200" y="338">Auth, product header, audience, rate limit.</text>
+  <text class="s" x="200" y="356">Kill switch returns the complaint link and writes nothing.</text>
+
+  <rect class="card b" x="120" y="406" width="720" height="96" rx="14"/>
+  <text class="h" x="140" y="436">cqrs-orchestrator</text>
+  <text class="s" x="140" y="458">Mask the utterance. Drop a duplicate. Keep the frozen sentence.</text>
+  <text class="s" x="140" y="478">Stop at three iterations. A repeat does not call the model again.</text>
+
+  <rect class="card b" x="36" y="536" width="888" height="168" rx="16"/>
+  <text class="lab" x="56" y="560">ONE AGENT</text>
+  <rect class="card b" x="56" y="574" width="400" height="108" rx="12"/>
+  <text class="h" x="76" y="604">cqrs-agent</text>
+  <text class="s" x="76" y="626">Plan, act, observe. Tools in one wave count once.</text>
+  <text class="s" x="76" y="646">No database, no Drishti, no Neev key.</text>
+  <rect class="card p" x="500" y="574" width="400" height="108" rx="12"/>
+  <text class="h" x="520" y="604">cqrs-mcp</text>
+  <text class="s" x="520" y="626">The only tool door. Allow-list and timeout.</text>
+  <text class="s" x="520" y="646">A tool never calls the agent back.</text>
+
+  <rect class="card b" x="36" y="736" width="888" height="220" rx="16"/>
+  <text class="lab" x="56" y="760">ASK NOW TOOLS</text>
+  <rect class="card b" x="56" y="776" width="200" height="150" rx="12"/>
+  <text class="h" x="72" y="806">Classify</text>
+  <text class="s" x="72" y="830">General query,</text>
+  <text class="s" x="72" y="848">functional, technical,</text>
+  <text class="s" x="72" y="866">or another product.</text>
+  <text class="s" x="72" y="892">Catalogue first.</text>
+  <rect class="card p" x="272" y="776" width="200" height="150" rx="12"/>
+  <text class="h" x="288" y="806">Knowledge</text>
+  <text class="s" x="288" y="830">Approved FAQ,</text>
+  <text class="s" x="288" y="848">runbook, and past</text>
+  <text class="s" x="288" y="866">resolution.</text>
+  <text class="s" x="288" y="892">Cite the span.</text>
+  <rect class="card b" x="488" y="776" width="200" height="150" rx="12"/>
+  <text class="h" x="504" y="806">Context</text>
+  <text class="s" x="504" y="830">Profile, screen,</text>
+  <text class="s" x="504" y="848">and holdings.</text>
+  <text class="s" x="504" y="866">Reads only.</text>
+  <text class="s" x="504" y="892">Same case later.</text>
+  <rect class="card b" x="704" y="776" width="196" height="150" rx="12"/>
+  <text class="h" x="720" y="806">Guidance</text>
+  <text class="s" x="720" y="830">Approved template,</text>
+  <text class="s" x="720" y="848">locale, deep link.</text>
+  <text class="s" x="720" y="866">The app navigates.</text>
+  <text class="s" x="720" y="892">Ask Now does not.</text>
+
+  <rect class="card b" x="56" y="988" width="200" height="132" rx="12"/>
+  <text class="h" x="72" y="1018">Answer</text>
+  <text class="s" x="72" y="1042">Cited passage</text>
+  <text class="s" x="72" y="1060">and a deep link.</text>
+  <text class="s" x="72" y="1086">Like or dislike</text>
+  <text class="s" x="72" y="1104">is recorded.</text>
+
+  <rect class="card p" x="272" y="988" width="200" height="132" rx="12"/>
+  <text class="h" x="288" y="1018">Case</text>
+  <text class="s" x="288" y="1042">No safe span, or</text>
+  <text class="s" x="288" y="1060">the customer asks</text>
+  <text class="s" x="288" y="1078">to complain.</text>
+  <text class="s" x="288" y="1104">CRM case id.</text>
+
+  <rect class="card b" x="488" y="988" width="200" height="132" rx="12"/>
+  <text class="h" x="504" y="1018">Payment</text>
+  <text class="s" x="504" y="1042">Leaves Ask Now.</text>
+  <text class="s" x="504" y="1060">Status first.</text>
+  <text class="s" x="504" y="1078">Evidence only if</text>
+  <text class="s" x="504" y="1096">the gate opens.</text>
+
+  <rect class="card p" x="704" y="988" width="196" height="132" rx="12"/>
+  <text class="h" x="720" y="1018">Other product</text>
+  <text class="s" x="720" y="1042">FD, RD, loan,</text>
+  <text class="s" x="720" y="1060">statement, card</text>
+  <text class="s" x="720" y="1078">origination.</text>
+  <text class="s" x="720" y="1104">Return to AI Banking.</text>
+
+  <rect class="card b" x="36" y="1152" width="888" height="168" rx="16"/>
+  <text class="lab" x="56" y="1176">CORPUS, OFF THE DEADLINE</text>
+  <rect class="card b" x="56" y="1190" width="270" height="104" rx="12"/>
+  <text class="h" x="72" y="1218">Approved sources</text>
+  <text class="s" x="72" y="1240">FAQ, release notes, redacted</text>
+  <text class="s" x="72" y="1258">resolutions. A person approves.</text>
+  <rect class="card b" x="344" y="1190" width="270" height="104" rx="12"/>
+  <text class="h" x="360" y="1218">cqrs-indexer</text>
+  <text class="s" x="360" y="1240">Content hash. Batch embed.</text>
+  <text class="s" x="360" y="1258">Never on the customer request.</text>
+  <rect class="card p" x="632" y="1190" width="268" height="104" rx="12"/>
+  <text class="h" x="648" y="1218">cqrs-knowledge</text>
+  <text class="s" x="648" y="1240">pgvector of sanitised chunks.</text>
+  <text class="s" x="648" y="1258">No raw log and no stack trace.</text>
+
+  <rect class="card p" x="36" y="1352" width="430" height="150" rx="14"/>
+  <text class="h" x="56" y="1382">cqrs-model-gateway</text>
+  <text class="s" x="56" y="1406">The only caller of Neev.</text>
+  <text class="s" x="56" y="1426">Classify on a miss. Paraphrase</text>
+  <text class="s" x="56" y="1446">an approved sentence. Embed in batch.</text>
+  <text class="s" x="56" y="1474">Budget exhausted: serve the template.</text>
+
+  <rect class="card b" x="490" y="1352" width="434" height="150" rx="14"/>
+  <text class="h" x="510" y="1382">Around the request</text>
+  <text class="s" x="510" y="1406">Learning promotes a pattern after review.</text>
+  <text class="s" x="510" y="1426">Admin owns the catalogue and the kill switch.</text>
+  <text class="s" x="510" y="1446">Health projections stay off this path.</text>
+  <text class="s" x="510" y="1474">Notify arrives in release 2.</text>
+
+  <text class="s" x="36" y="1544">The customer sees an answer, a deep link, or a case id.</text>
+  <text class="s" x="36" y="1566">A service name, a pod, and a stack trace stay inside the bank.</text>
+  <text class="s" x="36" y="1588">Ask Now does not retry a payment, change a limit, or edit a profile.</text>
+  <text class="s" x="36" y="1610">Those actions stay in the product app, reached by the deep link.</text>
+  <text class="lab" x="36" y="1652">Sources: concept note 1000431061.pdf, CQRS-HLD.md sections 10.4 to 10.16,</text>
+  <text class="lab" x="36" y="1672">CQRS-MCP-Microservice-Architecture.md, CQRS-Service-Guide.md, CQRS-E2E-Architecture.md.</text>
+
+  <path class="edge" marker-end="url(#arr)" d="M316 142 V176"/>
+  <path class="edge" marker-end="url(#arr)" d="M772 142 V160 H480 V176"/>
+  <path class="edge" marker-end="url(#arr)" d="M480 254 V286"/>
+  <path class="edge" marker-end="url(#arr)" d="M480 372 V406"/>
+  <path class="edge" marker-end="url(#arr)" d="M480 502 V520 H256 V574"/>
+  <path class="edge" marker-end="url(#arr)" d="M456 628 H500"/>
+  <path class="edge" marker-end="url(#arr)" d="M700 682 V736"/>
+  <path class="edge" marker-end="url(#arr)" d="M156 926 V988"/>
+  <path class="edge" marker-end="url(#arr)" d="M372 926 V988"/>
+  <path class="edge" marker-end="url(#arr)" d="M588 926 V988"/>
+  <path class="edge" marker-end="url(#arr)" d="M802 926 V988"/>
+  <path class="edge" marker-end="url(#arr)" d="M900 1054 H944 V83 H924"/>
+  <path class="edge" marker-end="url(#arr)" d="M326 1242 H344"/>
+  <path class="edge" marker-end="url(#arr)" d="M614 1242 H632"/>
+  <path class="edge" marker-end="url(#arr)" d="M479 1294 V1324 H251 V1352"/>
+
+  <text class="lab" x="786" y="156">A2A</text>
+  <text class="lab" x="418" y="622">MCP</text>
+  <text class="lab" x="908" y="700">return</text>
+</svg>
