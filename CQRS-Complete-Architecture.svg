@@ -1,0 +1,236 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1860" font-family="Inter, Helvetica, Arial, sans-serif">
+  <style>
+    .card { fill: #ffffff; }
+    .b { stroke: #3e6fb5; stroke-width: 1.6; }
+    .p { stroke: #d4537e; stroke-width: 1.6; }
+    .h { font-size: 14px; font-weight: 650; fill: #1c2430; }
+    .s { font-size: 11.5px; fill: #3d4a57; }
+    .lab { font-size: 11px; fill: #5c6b7a; }
+    .edge { fill: none; stroke: #3d4a57; stroke-width: 1.4; }
+    .dash { fill: none; stroke: #3d4a57; stroke-width: 1.4; stroke-dasharray: 4 3; }
+  </style>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 8 5 L 0 8.8 z" fill="#3d4a57"/>
+    </marker>
+  </defs>
+  <rect width="1080" height="1860" fill="#f7f8fa"/>
+
+  <rect class="card b" x="24" y="20" width="246" height="116" rx="14"/>
+  <text class="h" x="40" y="48">CRM</text>
+  <text class="s" x="40" y="70">Release 1. Staff.</text>
+  <text class="s" x="40" y="88">HTTPS into cqrs-api.</text>
+  <text class="s" x="40" y="112">System of engagement.</text>
+
+  <rect class="card b" x="286" y="20" width="246" height="116" rx="14"/>
+  <text class="h" x="302" y="48">Custom UI</text>
+  <text class="s" x="302" y="70">Release 2. Customer.</text>
+  <text class="s" x="302" y="88">Same REST contract.</text>
+  <text class="s" x="302" y="112">Queries and commands.</text>
+
+  <rect class="card p" x="548" y="20" width="246" height="116" rx="14"/>
+  <text class="h" x="564" y="48">Ask Now</text>
+  <text class="s" x="564" y="70">MB and NB assistant.</text>
+  <text class="s" x="564" y="88">General query, release 2.</text>
+  <text class="s" x="564" y="112">Logged-in popup.</text>
+
+  <rect class="card p" x="810" y="20" width="246" height="116" rx="14"/>
+  <text class="h" x="826" y="48">AI Banking</text>
+  <text class="s" x="826" y="70">Release 2. One A2A.</text>
+  <text class="s" x="826" y="88">Into the orchestrator.</text>
+  <text class="s" x="826" y="112">Origination returns here.</text>
+
+  <rect class="card b" x="240" y="168" width="600" height="72" rx="14"/>
+  <text class="h" x="260" y="196">Logged-in session</text>
+  <text class="s" x="260" y="218">Product MBR or NB. Audience STAFF or CUSTOMER. Auth down rejects.</text>
+
+  <rect class="card b" x="240" y="268" width="600" height="88" rx="14"/>
+  <text class="h" x="260" y="296">cqrs-api</text>
+  <text class="s" x="260" y="318">REST /v1/cqrs/q and /v1/cqrs/c. Mask, rate limit, correlation id.</text>
+  <text class="s" x="260" y="336">Kill switch returns the complaint link and writes nothing.</text>
+
+  <rect class="card b" x="240" y="384" width="600" height="100" rx="14"/>
+  <text class="h" x="260" y="412">cqrs-orchestrator</text>
+  <text class="s" x="260" y="434">Case in Postgres. Dedup. Frozen sentence on a repeat.</text>
+  <text class="s" x="260" y="452">Deadline of three iterations. One chat. One safe RCA.</text>
+  <text class="s" x="260" y="470">OUT_OF_SCOPE goes back to AI Banking.</text>
+
+  <rect class="card b" x="24" y="516" width="1032" height="156" rx="16"/>
+  <text class="lab" x="44" y="540">ONE AGENT, ONE MCP SERVER</text>
+  <rect class="card b" x="44" y="554" width="470" height="96" rx="12"/>
+  <text class="h" x="64" y="582">cqrs-agent</text>
+  <text class="s" x="64" y="604">Chooses the next tool from the fixed list.</text>
+  <text class="s" x="64" y="622">No database, no Drishti, no Neev key.</text>
+  <rect class="card p" x="548" y="554" width="484" height="96" rx="12"/>
+  <text class="h" x="568" y="582">cqrs-mcp</text>
+  <text class="s" x="568" y="604">The only tool door. Schema, allow-list, timeout, audit.</text>
+  <text class="s" x="568" y="622">A tool never calls the agent. Mesh mTLS.</text>
+
+  <rect class="card b" x="24" y="704" width="1032" height="356" rx="16"/>
+  <text class="lab" x="44" y="728">TOOLS ON THE REQUEST</text>
+
+  <rect class="card b" x="40" y="744" width="188" height="136" rx="12"/>
+  <text class="h" x="54" y="770">cqrs-intent</text>
+  <text class="s" x="54" y="792">classify_issue</text>
+  <text class="s" x="54" y="812">Catalogue, rules,</text>
+  <text class="s" x="54" y="830">fingerprint, then</text>
+  <text class="s" x="54" y="848">a model on a miss.</text>
+
+  <rect class="card b" x="242" y="744" width="188" height="136" rx="12"/>
+  <text class="h" x="256" y="770">cqrs-context</text>
+  <text class="s" x="256" y="792">get_context</text>
+  <text class="s" x="256" y="812">Ownership check.</text>
+  <text class="s" x="256" y="830">Payment status</text>
+  <text class="s" x="256" y="848">before advice.</text>
+
+  <rect class="card p" x="444" y="744" width="188" height="136" rx="12"/>
+  <text class="h" x="458" y="770">cqrs-knowledge</text>
+  <text class="s" x="458" y="792">known pattern</text>
+  <text class="s" x="458" y="812">Ask Now corpus.</text>
+  <text class="s" x="458" y="830">Sanitised chunks.</text>
+  <text class="s" x="458" y="848">pgvector. Cite it.</text>
+
+  <rect class="card b" x="646" y="744" width="188" height="136" rx="12"/>
+  <text class="h" x="660" y="770">cqrs-health</text>
+  <text class="s" x="660" y="792">service health</text>
+  <text class="s" x="660" y="812">Redis snapshot.</text>
+  <text class="s" x="660" y="830">No pod name.</text>
+  <text class="s" x="660" y="848">Filled off-path.</text>
+
+  <rect class="card b" x="848" y="744" width="188" height="136" rx="12"/>
+  <text class="h" x="862" y="770">cqrs-decision</text>
+  <text class="s" x="862" y="792">decide</text>
+  <text class="s" x="862" y="812">Rules and RCA gate.</text>
+  <text class="s" x="862" y="830">C1-C7 and F1-F7.</text>
+  <text class="s" x="862" y="848">No model.</text>
+
+  <rect class="card b" x="40" y="898" width="230" height="136" rx="12"/>
+  <text class="h" x="54" y="924">cqrs-guidance</text>
+  <text class="s" x="54" y="946">render_guidance</text>
+  <text class="s" x="54" y="966">Template, locale, deep link.</text>
+  <text class="s" x="54" y="984">Forbidden-term check.</text>
+  <text class="s" x="54" y="1002">Sentence stays frozen.</text>
+
+  <rect class="card p" x="286" y="898" width="246" height="136" rx="12"/>
+  <text class="h" x="300" y="924">cqrs-model-gateway</text>
+  <text class="s" x="300" y="946">Only Neev credential.</text>
+  <text class="s" x="300" y="966">Chat on a miss. Embed in batch.</text>
+  <text class="s" x="300" y="984">Budget exhausted: template.</text>
+  <text class="s" x="300" y="1002">Prompt text is not stored.</text>
+
+  <rect class="card b" x="548" y="898" width="246" height="136" rx="12"/>
+  <text class="h" x="562" y="924">cqrs-tickets</text>
+  <text class="s" x="562" y="946">propose_ticket</text>
+  <text class="s" x="562" y="966">Outbox to CRM and ServiceNow.</text>
+  <text class="s" x="562" y="984">Low confidence waits.</text>
+  <text class="s" x="562" y="1002">Grievance clock starts once.</text>
+
+  <rect class="card p" x="848" y="898" width="188" height="136" rx="12"/>
+  <text class="h" x="862" y="924">cqrs-evidence</text>
+  <text class="s" x="862" y="946">get_safe_rca</text>
+  <text class="s" x="862" y="966">After the gate opens.</text>
+  <text class="s" x="862" y="984">Safe category only.</text>
+  <text class="s" x="862" y="1002">Never a raw log.</text>
+
+  <rect class="card b" x="24" y="1084" width="1032" height="128" rx="16"/>
+  <text class="lab" x="44" y="1108">WHAT THE CALLER RECEIVES</text>
+  <rect class="card p" x="44" y="1120" width="240" height="72" rx="12"/>
+  <text class="h" x="58" y="1146">Ask Now answer</text>
+  <text class="s" x="58" y="1168">Cited passage and a deep link.</text>
+  <rect class="card b" x="300" y="1120" width="240" height="72" rx="12"/>
+  <text class="h" x="314" y="1146">Payment guidance</text>
+  <text class="s" x="314" y="1168">Status first. Do not pay again.</text>
+  <rect class="card b" x="556" y="1120" width="240" height="72" rx="12"/>
+  <text class="h" x="570" y="1146">Case id</text>
+  <text class="s" x="570" y="1168">CRM. ServiceNow if ITSM.</text>
+  <rect class="card p" x="812" y="1120" width="220" height="72" rx="12"/>
+  <text class="h" x="826" y="1146">Other product</text>
+  <text class="s" x="826" y="1168">FD, loan, card. Returned.</text>
+
+  <rect class="card b" x="24" y="1236" width="1032" height="176" rx="16"/>
+  <text class="lab" x="44" y="1260">OFF THE DEADLINE</text>
+  <rect class="card b" x="40" y="1274" width="188" height="114" rx="12"/>
+  <text class="h" x="54" y="1300">cqrs-learning</text>
+  <text class="s" x="54" y="1322">Feedback and stats.</text>
+  <text class="s" x="54" y="1340">A person approves</text>
+  <text class="s" x="54" y="1358">a new pattern.</text>
+  <rect class="card b" x="242" y="1274" width="188" height="114" rx="12"/>
+  <text class="h" x="256" y="1300">cqrs-projections</text>
+  <text class="s" x="256" y="1322">Only BigQuery identity.</text>
+  <text class="s" x="256" y="1340">Summary tables.</text>
+  <text class="s" x="256" y="1358">Never raw logs.</text>
+  <rect class="card b" x="444" y="1274" width="188" height="114" rx="12"/>
+  <text class="h" x="458" y="1300">cqrs-indexer</text>
+  <text class="s" x="458" y="1322">Batch embed.</text>
+  <text class="s" x="458" y="1340">Skip a known hash.</text>
+  <text class="s" x="458" y="1358">Not on the request.</text>
+  <rect class="card b" x="646" y="1274" width="188" height="114" rx="12"/>
+  <text class="h" x="660" y="1300">cqrs-admin</text>
+  <text class="s" x="660" y="1322">Catalogue, templates,</text>
+  <text class="s" x="660" y="1340">kill switch, allow-list.</text>
+  <text class="s" x="660" y="1358">Last config remains.</text>
+  <rect class="card p" x="848" y="1274" width="188" height="114" rx="12"/>
+  <text class="h" x="862" y="1300">cqrs-notify</text>
+  <text class="s" x="862" y="1322">Release 2.</text>
+  <text class="s" x="862" y="1340">Push and SMS.</text>
+  <text class="s" x="862" y="1358">Dark in release 1.</text>
+
+  <rect class="card b" x="24" y="1436" width="1032" height="118" rx="16"/>
+  <text class="lab" x="44" y="1460">STATE</text>
+  <rect class="card b" x="40" y="1472" width="240" height="62" rx="12"/>
+  <text class="h" x="54" y="1496">Postgres and pgvector</text>
+  <text class="s" x="54" y="1516">Cases, templates, chunks.</text>
+  <rect class="card b" x="296" y="1472" width="230" height="62" rx="12"/>
+  <text class="h" x="310" y="1496">Redis</text>
+  <text class="s" x="310" y="1516">Dedup, cache, health.</text>
+  <rect class="card b" x="542" y="1472" width="230" height="62" rx="12"/>
+  <text class="h" x="556" y="1496">Pub/Sub</text>
+  <text class="s" x="556" y="1516">Tickets, learning, notify.</text>
+  <rect class="card p" x="788" y="1472" width="248" height="62" rx="12"/>
+  <text class="h" x="802" y="1496">BigQuery summaries</text>
+  <text class="s" x="802" y="1516">Projections only.</text>
+
+  <rect class="card b" x="24" y="1578" width="1032" height="128" rx="16"/>
+  <text class="lab" x="44" y="1602">PLATFORMS</text>
+  <rect class="card p" x="40" y="1614" width="160" height="72" rx="12"/>
+  <text class="h" x="54" y="1640">Neev</text>
+  <text class="s" x="54" y="1660">Gateway only.</text>
+  <rect class="card p" x="212" y="1614" width="160" height="72" rx="12"/>
+  <text class="h" x="226" y="1640">Drishti</text>
+  <text class="s" x="226" y="1660">Safe API only.</text>
+  <rect class="card b" x="384" y="1614" width="160" height="72" rx="12"/>
+  <text class="h" x="398" y="1640">Bank reads</text>
+  <text class="s" x="398" y="1660">Status and rules.</text>
+  <rect class="card b" x="556" y="1614" width="160" height="72" rx="12"/>
+  <text class="h" x="570" y="1640">ServiceNow</text>
+  <text class="s" x="570" y="1660">ITSM, async.</text>
+  <rect class="card b" x="728" y="1614" width="150" height="72" rx="12"/>
+  <text class="h" x="742" y="1640">Notify API</text>
+  <text class="s" x="742" y="1660">Release 2.</text>
+  <rect class="card b" x="890" y="1614" width="146" height="72" rx="12"/>
+  <text class="h" x="904" y="1640">CRM</text>
+  <text class="s" x="904" y="1660">Case delivery.</text>
+
+  <text class="s" x="24" y="1736">Phase 1 is 17 workloads. Phase 2 adds cqrs-notify. The agent calls only MCP. Neev is reached only from the model gateway.</text>
+  <text class="s" x="24" y="1756">Drishti is reached only from evidence, and only after the gate. BigQuery is reached only from projections. CQR does not move money.</text>
+  <text class="s" x="24" y="1776">A repeat returns the frozen sentence. The customer sees an answer, a deep link, or a case id.</text>
+  <text class="lab" x="24" y="1810">Sources: concept note 1000431061.pdf, CQRS-HLD.md, CQRS-MCP-Microservice-Architecture.md,</text>
+  <text class="lab" x="24" y="1828">CQRS-Service-Guide.md, CQRS-E2E-Architecture.md, CQRS-Agent-Service-Topology.md.</text>
+
+  <path class="edge" d="M147 136 V152 H671"/>
+  <path class="edge" d="M409 136 V152"/>
+  <path class="edge" d="M671 136 V152"/>
+  <path class="edge" marker-end="url(#arr)" d="M409 152 V168"/>
+  <path class="edge" marker-end="url(#arr)" d="M933 136 H1064 V434 H840"/>
+  <path class="edge" marker-end="url(#arr)" d="M540 240 V268"/>
+  <path class="edge" marker-end="url(#arr)" d="M540 356 V384"/>
+  <path class="edge" marker-end="url(#arr)" d="M540 484 V516 H279 V554"/>
+  <path class="edge" marker-end="url(#arr)" d="M514 602 H548"/>
+  <path class="edge" marker-end="url(#arr)" d="M790 650 V704"/>
+  <path class="edge" marker-end="url(#arr)" d="M942 880 V898"/>
+
+  <text class="lab" x="420" y="164">REST</text>
+  <text class="lab" x="980" y="250">A2A</text>
+  <text class="lab" x="516" y="596">MCP</text>
+</svg>
