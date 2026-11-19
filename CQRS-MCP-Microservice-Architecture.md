@@ -12,7 +12,7 @@
 | Data | Cloud SQL PostgreSQL + pgvector. Memorystore Redis. |
 | Models | NEEV chat API and NEEV embedding API, through NEEV’s governance and cost layer. CQR does not host a model. |
 | Logs | Mobile Banking and Net Banking through **one** MCP tool. The tool’s backend is Drishti. |
-| Scale baseline | 5.5 crore customers, 1.5 crore daily logins. CQR is invoked for issues that CRM or the orchestrator route here, not for every login. “10 million daily journeys” is a platform figure, not a CQR request rate. |
+| Scale baseline | 5 crore customers, 2 crore daily logins. CQR is invoked for a help request, a channel failure event, or a CRM route, not for every login. Resolution chain sized to 500 requests/s. The 100,000 requests/s figure is the banner cache. |
 
 The 28 October meeting fixed the chain: **front end → orchestration → agent → MCP → tools and databases.** That chain is now DD-19, DD-20, and DD-21 in `CQRS-HLD.md` v1.3, the service catalogue in `CQRS-LLD.md` v1.3, and the diagrams in `CQRS-E2E-Architecture.md` v1.1. This file is the same map, written as the review note. What each service does, in language for product and for developers, is `CQRS-Service-Guide.md`.
 
@@ -475,7 +475,7 @@ No monthly rupee estimate is in this HLD. A number without a measured CQR reques
 | Postgres | Cases, templates, vectors, summaries. No log table. pgvector in this instance (DD-08) |
 | GKE | Autopilot. HPA on the hot services. Indexer and projections are jobs. Notify is not deployed for the CRM release |
 | CRM | Dedup, HITL, outbox. A spike cannot open one ticket per retry |
-| Volume point | HLD §17.1 and §20.2: 1.5 crore logins/day, design assumption 2–5% become a CQR request, size for 7.5 lakh resolutions/day. Phase 0 confirms the band |
+| Volume point | HLD §17.1 and §20.2: 2 crore logins/day, design assumption 2–5% become a CQR request, size for 10 lakh resolutions/day and 500 requests/s on the resolution chain. Phase 0 confirms the band |
 
 The rupee tables in HLD §20 stay the control list. This note does not add a new monthly total. Phase 0 still has to count requests/day, payment fraction, gate-open fraction, bytes per gated job, and tokens by operation.
 

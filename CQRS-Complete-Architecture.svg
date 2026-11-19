@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1860" font-family="Inter, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 2080" font-family="Inter, Helvetica, Arial, sans-serif">
   <style>
     .card { fill: #ffffff; }
     .b { stroke: #3e6fb5; stroke-width: 1.6; }
@@ -15,7 +15,7 @@
       <path d="M 0 1.2 L 8 5 L 0 8.8 z" fill="#3d4a57"/>
     </marker>
   </defs>
-  <rect width="1080" height="1860" fill="#f7f8fa"/>
+  <rect width="1080" height="2080" fill="#f7f8fa"/>
 
   <rect class="card b" x="24" y="20" width="246" height="116" rx="14"/>
   <text class="h" x="40" y="48">CRM</text>
@@ -212,11 +212,38 @@
   <text class="h" x="904" y="1640">CRM</text>
   <text class="s" x="904" y="1660">Case delivery.</text>
 
-  <text class="s" x="24" y="1736">Phase 1 is 17 workloads. Phase 2 adds cqrs-notify. The agent calls only MCP. Neev is reached only from the model gateway.</text>
+  <text class="s" x="24" y="1736">Phase 1 is 17 workloads. Phase 2 adds cqrs-notify. 5 crore customers, 2 crore logins a day. A login does not call this chain.</text>
   <text class="s" x="24" y="1756">Drishti is reached only from evidence, and only after the gate. BigQuery is reached only from projections. CQR does not move money.</text>
   <text class="s" x="24" y="1776">A repeat returns the frozen sentence. The customer sees an answer, a deep link, or a case id.</text>
-  <text class="lab" x="24" y="1810">Sources: concept note 1000431061.pdf, CQRS-HLD.md, CQRS-MCP-Microservice-Architecture.md,</text>
+  <text class="lab" x="24" y="1810">Sources: concept note 1000431061.pdf, CQRS-HLD.md v1.4, CQRS-MCP-Microservice-Architecture.md,</text>
   <text class="lab" x="24" y="1828">CQRS-Service-Guide.md, CQRS-E2E-Architecture.md, CQRS-Agent-Service-Topology.md.</text>
+
+  <rect class="card b" x="24" y="1852" width="330" height="180" rx="14"/>
+  <text class="h" x="40" y="1880">Scale</text>
+  <text class="s" x="40" y="1904">10 lakh help requests a day.</text>
+  <text class="s" x="40" y="1922">Resolution chain: 500 req/s.</text>
+  <text class="s" x="40" y="1940">Autoscale to 1,000, then shed.</text>
+  <text class="s" x="40" y="1958">Banner cache: 100,000 req/s.</text>
+  <text class="s" x="40" y="1976">No agent on that path.</text>
+  <text class="s" x="40" y="2004">Payment submit does not wait.</text>
+
+  <rect class="card p" x="370" y="1852" width="340" height="180" rx="14"/>
+  <text class="h" x="386" y="1880">Plug-in to MB and NB</text>
+  <text class="s" x="386" y="1904">Existing channel session.</text>
+  <text class="s" x="386" y="1922">No second login.</text>
+  <text class="s" x="386" y="1940">Product header set by the app.</text>
+  <text class="s" x="386" y="1958">Deep link is a channel route.</text>
+  <text class="s" x="386" y="1976">Bank edge keeps WAF and device risk.</text>
+  <text class="s" x="386" y="2004">Ask Now opens only on help.</text>
+
+  <rect class="card b" x="726" y="1852" width="330" height="180" rx="14"/>
+  <text class="h" x="742" y="1880">Bank controls</text>
+  <text class="s" x="742" y="1904">India regions only.</text>
+  <text class="s" x="742" y="1922">Maker-checker on kill switch,</text>
+  <text class="s" x="742" y="1940">templates, and the allow-list.</text>
+  <text class="s" x="742" y="1958">Customer, staff, auditor, approver.</text>
+  <text class="s" x="742" y="1976">Private network. mTLS.</text>
+  <text class="s" x="742" y="2004">No PAN. No payment command.</text>
 
   <path class="edge" d="M147 136 V152 H671"/>
   <path class="edge" d="M409 136 V152"/>

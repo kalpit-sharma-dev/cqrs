@@ -10,7 +10,7 @@
 | Date | 28 October 2026 |
 | Classification | Internal |
 | Parent | `CQRS-HLD.md` v1.3 and `CQRS-LLD.md` v1.3. Those documents remain the requirement and implementation baseline. This document is the diagrammed system view. Deploy names are HLD §9.4. |
-| Scale baseline (given) | 5.5 crore customers, 1.5 crore daily logins, 65+ MB/NB/Common Services |
+| Scale baseline (given) | 5 crore customers, 2 crore daily logins, 65+ MB/NB/Common Services. A login is not a CQRS request. HLD v1.4 |
 | Platform | GKE, Cloud SQL, Memorystore, Pub/Sub, BigQuery, Cloud Logging, Cloud Storage, Secret Manager, Cloud KMS. Model calls go only to **Neev AI Models**. Raw logs and engineer RCA stay in **Drishti**. |
 
 > **Labelling.** **FACT** is given by the estate or the parent HLD. **DESIGN DECISION** is binding here. **ASSUMPTION** must be validated. **OPTION** is not adopted unless named. This document does not invent GCP list prices, measured throughput, or a claim that the platform has zero failures.
@@ -40,7 +40,7 @@ Logical roles stay a fixed tool catalogue (HLD DD-06). From HLD v1.3 they are re
 
 | ID | Assumption | If it is wrong |
 |---|---|---|
-| A1 | 2–5 % of daily logins become a CQRS request. Capacity and cost use the high end, 7.5 lakh requests/day | Resize HPA and the Neev ceiling after Phase 0 telemetry |
+| A1 | 2–5 % of daily logins become a CQRS request. Capacity and cost use the high end, 10 lakh requests/day, about 500 requests/s on the resolution chain. The 100,000 requests/s ceiling is the banner cache only | Resize HPA and the Neev ceiling after Phase 0 telemetry |
 | A2 | The payment domain already exposes a read-only transaction-status API keyed by transaction id **and** customer | CQRS cannot ship payment modules until that API exists. There is no fallback that tells the customer to pay again |
 | A3 | Correlation ID is already propagated on in-scope MB/NB journeys | Phase 0 is an audit and a fix, not a CQRS feature that invents ids |
 | A4 | Neev is a private in-region HTTP API with a small classifier, a small generative model, an embedding model, and usage metadata. Server-side prompt logging can be switched off | The adapter stays a stub. No public model endpoint is introduced |

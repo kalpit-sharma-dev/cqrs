@@ -2,4 +2,6 @@
 
 [CQRS architecture](CQRS-Complete-Architecture.md) is the full system: every workload, the general-query path, and the payment path. The picture is [CQRS-Complete-Architecture.svg](CQRS-Complete-Architecture.svg). The mermaid source is in the markdown.
 
+[Scale and control validation](CQRS-Scale-Security-Validation.md) checks that design at 5 crore customers and 2 crore daily logins, including the Mobile Banking and Net Banking plug-in, RBAC, network, and the RBI controls the design is built to support. HLD v1.4 holds the binding numbers.
+
 [Ask Now](Ask-Now-General-Query.md) is the agentic RAG for a general query inside that system.

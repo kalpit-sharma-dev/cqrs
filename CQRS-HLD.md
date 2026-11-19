@@ -6,13 +6,13 @@
 | Field | Value |
 |---|---|
 | Document | CQRS High-Level Design (HLD) |
-| Version | 1.3 |
+| Version | 1.4 |
 | Status | Draft for architecture review |
 | Date | 28 October 2026 |
 | Classification | Internal |
 | Product | CQRS — Customer Query Resolution System ("Ask CQR" in MB/NB) |
 | Channels in scope | Mobile Banking app (React Native), Internet Banking (React) — logged-in users (LI). Non-logged-in (NLI) journey is future scope. |
-| Scale baseline | 5.5 crore customers, 1.5 crore daily logins, 65+ backend microservices (MB + NB + Common Services) |
+| Scale baseline | 5 crore customers, 2 crore daily logins, 65+ backend microservices (MB + NB + Common Services). A login is not a CQRS request. |
 | Platform | GCP (GKE, BigQuery, Cloud Logging, Pub/Sub, Memorystore Redis, Cloud SQL PostgreSQL + pgvector), **Neev AI Models** (private in-region model API), CRM, ServiceNow, Drishti AI (internal observability platform) |
 | Companion documents | `CQRS-LLD.md`, `CQRS-Service-Guide.md` (what each service does, for product and engineering), `CQRS-E2E-Architecture.md`, `CQRS-Resolution-Flow.md`, `CQRS-MCP-Microservice-Architecture.md` (deploy map and diagram), `CQRS-Agent-Service-Topology.md`, `HDFC-CQRS-Agentic-Architecture.md`, `Autonomous-Banking-AI-Agent-BRD-PRD-HLD-LLD-Blueprint.md`, `TJSA-Golang-Implementation-Plan.md` |
 | Audience | CTO, Head of Mobile Banking, Head of Internet Banking, Enterprise Architecture, AI/ML Architecture, Cyber Security, Risk & Compliance, Production Engineering / SRE (Drishti), Contact Center / CRM, Service Management (ServiceNow), Product Management |
@@ -34,6 +34,7 @@
 | 1.1 | 22 Oct 2026 | Architecture | Production cost chapter: Neev AI Models token economics, application-log controls, and Cloud Audit **Data Access** log policy for 1.5 crore daily logins (§10.16, §13.2, §20). LLD v1.1 is the implementation of this chapter |
 | 1.2 | 22 Oct 2026 | Architecture | Payment-status gate before any retry advice; immutable customer statement; grievance clock; locale fallback; contact-centre read of the frozen statement; DPDP erasure vs CERT-In retention; RACI (§5.7, §11.7, §16.1, DD-17, DD-18) |
 | 1.3 | 28 Oct 2026 | Architecture | Meeting with Aditi and team. Release 1 is CRM. Release 2 adds the SDK, the custom UI, and A2A from the existing AI Banking orchestrator. The resolution loop is orchestrator, agent, and one MCP server (DD-19, DD-20, DD-21, §9.2, §9.4). DD-01 to DD-18 are unchanged |
+| 1.4 | 19 Nov 2026 | Architecture | Scale restated to 5 crore customers and 2 crore daily logins. The 100,000 request/s figure is the banner cache only. The resolution chain is sized at 500 requests/s, with headroom to 1,000, then shed. Maker-checker added for customer-affecting admin changes. SDK must not call CQRS on login or on the payment submit path (§10.1, §15.2, §17.1, §20.2, NFR-01) |
 
 ### 0.2 Approvals (to be completed)
 
@@ -177,7 +178,7 @@ Listed on the title block. Sections §15–§16 are written for Security/Complia
 
 ### 5.1 Problem statement (FACT, R-09)
 
-Customers who hit a failure in MB/NB today receive a generic "Something went wrong" message, raise complaints, call the contact centre, or abandon the journey. Root cause is established manually by L1–L3 teams using logs, often hours later. With 5.5 crore customers and 1.5 crore daily logins across 65+ services, even a small failure rate produces a large complaint volume and support load.
+Customers who hit a failure in MB/NB today receive a generic "Something went wrong" message, raise complaints, call the contact centre, or abandon the journey. Root cause is established manually by L1–L3 teams using logs, often hours later. With 5 crore customers and 2 crore daily logins across 65+ services, even a small failure rate produces a large complaint volume and support load.
 
 ### 5.2 Proposed CQR process (FACT, R-09)
 
@@ -279,7 +280,7 @@ The original proposal deck (R-09) showed an in-app post-login AI agent calling E
 | DD-12 | **Cache sanitised RCA per fingerprint/correlation (TTL) and per-customer resolution results** | Duplicate RCA avoided (F7), latency | No cache |
 | DD-13 | **HITL ticket verification queue for low-confidence or high-impact tickets; auto-create otherwise** | Accuracy and accountability | Fully manual or fully automatic |
 | DD-14 | **Pub/Sub for async work (ticket creation, learning, projections) with transactional outbox** | Reliability at 100k rps, decoupling | Synchronous ticket creation on the hot path |
-| DD-15 | **Neev is not on the default path.** Catalogue, rules, fingerprints and an in-process classifier resolve the request. Neev is a fallback for low-confidence free text and an optional paraphrase, both cacheable, both hard-capped, both able to shed to templates when the daily token budget is exhausted | Token spend must stay a small fraction of CQRS cost at 1.5 crore daily logins. A generative call per request, or a retry loop, does not | A frontier/reasoning model inside the ReAct loop; prompt logging; unbounded output tokens |
+| DD-15 | **Neev is not on the default path.** Catalogue, rules, fingerprints and an in-process classifier resolve the request. Neev is a fallback for low-confidence free text and an optional paraphrase, both cacheable, both hard-capped, both able to shed to templates when the daily token budget is exhausted | Token spend must stay a small fraction of CQRS cost at 2 crore daily logins. A generative call per request, or a retry loop, does not | A frontier/reasoning model inside the ReAct loop; prompt logging; unbounded output tokens |
 | DD-16 | **Production Data Access audit logs (`DATA_READ`) are disabled for CQRS workload identities.** Admin Activity logs stay on. A narrow human/break-glass data-access sink is the only billed audit of reads | At this volume, `DATA_READ` on Cloud SQL, BigQuery, Secret Manager, KMS or Neev logs every read and can exceed the cost of the read itself. GCP bills each log a sink stores | Enabling project-wide Data Access logs "for compliance" and copying them into BigQuery |
 | DD-17 | **On payment modules, CQRS reads transaction status before it advises the customer.** `shouldRetry=true` is legal for a payment only when status is NOT_DEBITED. SUCCESS, REVERSED, PENDING/UNKNOWN, and a status-API failure all force `shouldRetry=false`. Non-payment modules are unaffected | A UI error after UPI/IMPS/NEFT submit often means the debit is done or still in doubt. Telling the customer to pay again creates a second debit | Classifying the error string alone and attaching the catalogue retry sentence |
 | DD-18 | **The sentence shown to the customer is immutable.** Template rollback, paraphrase and later catalogue edits do not rewrite it. "Raise a complaint" starts a grievance clock that dedup does not reset | Ombudsman and contact-centre disputes are about what the customer was told, at what time | Storing only the current template and re-rendering it later |
@@ -324,7 +325,7 @@ Full acceptance criteria live in the LLD test plan; IDs are used for traceabilit
 
 | ID | Requirement | Target |
 |---|---|---|
-| NFR-01 | Throughput | 100k requests/s peak at the Query plane (ASSUMPTION; sized for 1.5 crore daily logins with failure-burst multipliers) |
+| NFR-01 | Throughput | Resolution chain: 500 requests/s design peak, autoscale to 1,000, then shed. Banner and kill-switch answers, from edge cache: up to 100,000 requests/s, with no agent, no status read, and no Neev call. A login is not a CQRS request. Baseline: 5 crore customers, 2 crore daily logins (§17.1, §20.2) |
 | NFR-02 | Latency | §5.3 G5 budgets; async fallback beyond 8 s |
 | NFR-03 | Availability | 99.95 % Query plane; 99.9 % Command plane; degrade to safe generic messaging |
 | NFR-04 | Statelessness | All CQRS services stateless; state in Redis/PostgreSQL/Pub/Sub |
@@ -557,10 +558,13 @@ Each component lists: purpose, responsibilities, inputs/outputs, key interfaces,
 
 ### 10.1 CQR Assistant SDK (MB / NB)
 
-- **Purpose:** embed CQRS in the channel without changing the app's auth or edge.
-- **Responsibilities:** show the CQR Assistant icon; **trigger automatically on failure events** or on **Ask CQR / Get Help**; build the payload (channel, customer token, transaction ID, device context, error code/message, module, timestamp, correlation ID — mandatory; screenshot upload future scope); render the response (cause, next step, retry instructions, ticket confirmation); show the system-wide incident banner; collect consent and feedback; poll ticket status.
+- **Purpose:** embed CQRS in Mobile Banking and Net Banking without a second login and without sitting on the payment path.
+- **Call rule:** a login, a splash, a balance refresh, and a payment submit do **not** call CQRS. At 2 crore logins a day, those calls would be the login rate, not the help rate. The SDK calls `cqrs-api` only when the customer opens Ask Now, the channel already has a failure event, or CRM asks. The banner read is a separate cached GET and does not open a case.
+- **Session:** reuse the live channel JWT. CQRS checks issuer, audience, expiry, and device binding. The product header `MBR` or `NB` is set by the channel. A customer id in the body is ignored.
+- **Deep link:** the response carries a channel route id. The model does not invent a URL. The app navigates.
+- **Responsibilities:** show the assistant entry; build the payload (channel, customer token, transaction ID, device context, error code/message, module, timestamp, correlation ID — mandatory; screenshot upload future scope); render the response (cause, next step, retry instructions, ticket confirmation); show the system-wide incident banner; collect consent and feedback; poll ticket status.
 - **Interfaces:** `POST /v1/cqrs/q/resolve`, `GET /v1/cqrs/q/resolutions/{id}`, `GET /v1/cqrs/q/status-banner`, `POST /v1/cqrs/c/tickets`, `GET /v1/cqrs/q/tickets/{ref}`, `POST /v1/cqrs/c/feedback`.
-- **Failure behaviour:** if CQRS is unreachable, show the app's standard error with "Try again" and an offline "Raise a complaint" link; never block the banking flow.
+- **Failure behaviour:** if CQRS is unreachable, show the app's standard error with "Try again" and an offline "Raise a complaint" link. The SDK timeout is short and is not retried in a loop. Login, payment submit, and card authorisation do not wait on CQRS.
 
 ### 10.2 CQRS API Gateway (`cqrs-api`, formerly `cqrs-gateway`)
 
@@ -1176,7 +1180,7 @@ flowchart LR
 | Domain | Control |
 |---|---|
 | Authentication | Channel session JWT validated at `cqrs-gateway` (issuer, audience, expiry, device binding); CQRS never re-authenticates customers (reuses the live RBI-compliant app session); service-to-service mTLS via ASM/Istio; workload identity for GCP APIs |
-| Authorisation | Customer can only query own correlation/transaction IDs (ownership check via customer context); RBAC for admin/HITL (viewer, operator, approver, admin); OPA policies for tool access (customer plane cannot call any raw-log tool) |
+| Authorisation | Customer can only query own correlation/transaction IDs (ownership check via customer context). A body field does not override the token. Staff reads require the CRM entitlement and then the case check. Roles: customer, staff reader, operator, auditor (read-only), approver. The person who drafts a template, a catalogue change, a tool allow-list change, a banner, or a kill switch cannot approve it. Both actions are audited. Break-glass is time-bound and pages the SOC. OPA: the customer plane cannot call a raw-log tool or a payment command |
 | Data protection | PII masking at ingress; field-level encryption for transaction identifiers; CMEK for Cloud SQL/BigQuery/GCS; TLS everywhere; secrets in Secret Manager; no PAN ever (PCI scope minimisation) |
 | Rate limiting & abuse | Per-customer, per-device, per-module and global token buckets; burst protection during outages (collapse to banner); fraud guard rules; CAPTCHA/step-up delegated to app for anomalous patterns |
 | Leak prevention | Sanitizer schema + forbidden-term list at boundary; second forbidden-term validator at `cqrs-explain` output; DLP scan of ticket payloads; automated leak tests in CI (§21.4) |
@@ -1204,7 +1208,10 @@ flowchart LR
 | Requirement | Design response |
 |---|---|
 | DPDP Act 2023 / Rules 2025 — purpose limitation, data minimisation, consent, rights | CQRS processes only data required for resolving the customer's own issue; consent captured before CRM case creation where required; retention limits; access logs; data principal requests via existing bank processes |
-| RBI Digital Payment Security Controls | No change to payment auth; CQRS is read-only to payment systems in v1; secure channel integration |
+| RBI Digital Payment Security Controls (2021) | No change to payment auth. CQRS is read-only to payment systems. Login and payment submit do not call CQRS |
+| RBI limited liability in unauthorised electronic banking transactions (6 July 2017) | Status is read before any retry sentence. A pending, unknown, reversed, or failed status read tells the customer not to pay again. The frozen sentence is the record of what the customer was told |
+| RBI harmonised TAT for failed transactions (20 September 2019) | CQRS does not start a reversal and does not quote a reversal time of its own. Scheme status stays with the payment system of record |
+| RBI storage of payment system data (6 April 2018) | Case data, audit, and model calls stay in asia-south1 and asia-south2. No public model endpoint |
 | RBI IT Governance / Outsourcing | Managed services within GCP India regions; Neev AI Models in-region under the bank's vendor register; BCP/DR (§17.4) |
 | CERT-In Directions | 180-day log retention for CQRS audit/security logs within India; incident reporting via SOC |
 | PCI DSS | No PAN/CVV in CQRS; card module uses tokenised references only |
@@ -1228,9 +1235,9 @@ CQRS does not run its own erasure portal. It exposes an internal, audited erasur
 
 ### 17.1 Scalability (FACT R-03 + design)
 
-- Stateless services; horizontal autoscaling (HPA on RPS/CPU/latency); Redis for session/cache; **high QPS (100k+/s)** design target for the Query plane; async job processing for writes.
-- CQRS must be **thin, stateless, API-driven, ultra-fast, highly cached, GCP-optimised, retain zero customer logs, and support high concurrency**; Drishti is heavy, log-intensive and analytical — suitable for the backend, not for the customer API. Therefore CQRS sits in front, Drishti sits behind, CQRS uses sanitised outputs only.
-- Capacity model uses the same design point as §20.2: 1.5 crore logins/day; **2–5 %** of logins become a CQRS request; size and cost for the high end (**7.5 lakh resolutions/day**). Outage bursts up to 100k rps are absorbed by the banner and cache and do not call Neev or the transaction-status API per request once the banner is active. About 70 % of ordinary requests end on the functional or known path with no RCA. Phase 0 confirms the 2–5 % band.
+- Stateless services; horizontal autoscaling (HPA on in-flight requests, CPU, and latency); Redis for cache and limits; async job processing for tickets, learning, and projections.
+- CQRS must be **thin, stateless, and off the login and payment-submit paths**. Drishti stays behind the safe API. CQRS stores sanitised results, not raw logs.
+- Capacity model is §20.2: **5 crore customers, 2 crore logins/day**. A login does not enter CQRS. **2–5 %** of logins become a resolution; size and cost for the high end (**10 lakh resolutions/day**). That is about 12 requests/s on average. A peak hour that carries 20 % of the day, with a 4× second spike, is about 220 requests/s. The resolution chain (agent, MCP, status, knowledge, guidance) is sized for **500 requests/s**, autoscales to **1,000**, and then sheds to the template. The **100,000 requests/s** ceiling is only the cached banner and the kill-switch answer. Once the banner is active, those requests do not call Neev, the agent, or the transaction-status API. About 70 % of ordinary resolutions end on the functional or known path with no RCA. Phase 0 confirms the 2–5 % band before the ceilings are treated as measured.
 
 ### 17.2 Performance budgets (P95)
 
@@ -1313,7 +1320,7 @@ Dev → SIT → UAT (with CRM/SNOW sandboxes and Drishti safe-API stub) → Pre-
 
 ## 20. Cost model and optimisation
 
-This section is the production cost baseline for architecture and FinOps approval. Volume is the design constraint: **5.5 crore customers, 1.5 crore daily logins**, 65+ MB/NB services, and a Query-plane ceiling of 100k rps during an outage. Prices move; every control below is a mechanism, and the rupee rates are configuration read from the Neev price card and the GCP billing export, not constants in code.
+This section is the production cost baseline for architecture and FinOps approval. Volume is the design constraint: **5 crore customers, 2 crore daily logins**, 65+ MB/NB services, a resolution chain sized to 500 requests/s, and a banner-cache ceiling of 100,000 requests/s during an outage. Prices move; every control below is a mechanism, and the rupee rates are configuration read from the Neev price card and the GCP billing export, not constants in code.
 
 ### 20.1 What is billed (nothing in this list is optional)
 
@@ -1347,10 +1354,12 @@ This section is the production cost baseline for architecture and FinOps approva
 
 | Quantity | Figure | Basis |
 |---|---|---|
-| Daily logins | 1.5 crore | Given scale baseline |
-| CQRS requests / day | 7.5 lakh design point (range 3–8 lakh) | **ASSUMPTION:** 5 % of logins produce a failure event or an Ask CQR tap. Validate in Phase 0 from channel telemetry. The other 95 % of logins never enter CQRS |
-| Outage peak | Banner path, up to the 100k rps gateway ceiling | Banner and known-fingerprint answers. **Zero Neev calls, zero new ServiceNow incidents** |
-| Neev calls / day | ≤ 5 % of CQRS requests (≤ ~40,000 at the design point) | **Target (DD-15).** Catalogue, rules, fingerprint and the in-process classifier absorb the rest |
+| Customers | 5 crore | Given scale baseline (19 Nov 2026) |
+| Daily logins | 2 crore | Given scale baseline. Average about 231 logins/s. This traffic does not enter CQRS |
+| CQRS requests / day | 10 lakh design point (range 4–10 lakh) | **ASSUMPTION:** 5 % of logins produce a failure event or an Ask Now tap. Validate in Phase 0 from channel telemetry. The other 95 % of logins never enter CQRS |
+| Resolution peak | 500 requests/s sized, 1,000 requests/s before shed | 20 % of the design day inside one hour is about 56 requests/s. A 4× spike is about 220 requests/s. 500 is headroom, not a measured peak |
+| Outage peak | Banner cache, up to 100,000 requests/s | Banner and kill-switch text. **Zero agent calls, zero Neev calls, zero status reads, zero new ServiceNow incidents** |
+| Neev calls / day | ≤ 5 % of CQRS requests (≤ 50,000 at the design point) | **Target (DD-15).** Catalogue, rules, fingerprint and the in-process classifier absorb the rest |
 | Tokens per Neev classify | ≤ 256 input, ≤ 32 output | Adapter cap, Tier S |
 | Tokens per paraphrase | Cached prefix + ≤ 200 dynamic input, ≤ 120 output | Adapter cap, Tier G, flag off by default |
 | Embedding calls on the request path | 0 | Batch on KB publish only |
@@ -1364,7 +1373,7 @@ daily_inr =
   + embed_tokens_batch * rate_embed
 ```
 
-A worked anti-pattern, so the cap is not abstract: 7.5 lakh requests × a 2,000-token prompt × a generative output of 300 tokens, with one retry, is on the order of **2–3 billion tokens/day**. The ladder in §20.4 exists to keep the realised figure at a few tens of millions of tokens/day or below, almost all of them Tier S or cache hits.
+A worked anti-pattern, so the cap is not abstract: 10 lakh requests × a 2,000-token prompt × a generative output of 300 tokens, with one retry, is on the order of **4–5 billion tokens/day**. The ladder in §20.4 exists to keep the realised figure at a few tens of millions of tokens/day or below, almost all of them Tier S or cache hits.
 
 ### 20.3 Where cost is avoided before any platform call
 
@@ -1450,7 +1459,7 @@ GCP Cloud Audit Logs have three classes:
 |---|---|---|---|
 | Admin Activity | Always on | No | Keep. IAM, resource create/delete, setIamPolicy. Sink to a locked bucket, 400 days |
 | System Event | Always on | No | Keep |
-| Data Access (`DATA_READ`, `DATA_WRITE`, `ADMIN_READ`) | **Off** | **Yes, per sink that stores them** | Off for every CQRS workload service account. This is the control that matters at 1.5 crore logins |
+| Data Access (`DATA_READ`, `DATA_WRITE`, `ADMIN_READ`) | **Off** | **Yes, per sink that stores them** | Off for every CQRS workload service account. This is the control that matters at 2 crore logins |
 
 **Why this is the production risk.** A `DATA_READ` entry is written for the read itself. Turned on for Cloud SQL, each CQRS `SELECT` becomes an audit event of a few kilobytes. At a few hundred queries per second that is tens of GB per day for one service, and across Cloud SQL, BigQuery jobs, Secret Manager accesses, KMS decrypts and Neev predict calls it overtakes the service bill. Copying those events into BigQuery then bills the bytes again on every FinOps query. Admin Activity already records who changed IAM and who created resources; it does not require `DATA_READ`.
 
@@ -1610,7 +1619,7 @@ Feedback loop + runbook RAG + Drishti embeddings: outcomes, feedback and fingerp
 
 ## 23. Assumptions, dependencies and open questions
 
-**Assumptions (to validate in Phase 0):** 100k rps peak sizing; correlation ID propagated end-to-end across 65+ services; Drishti can expose a Safe API with ≤ 2.5 s P95 for trigger-gated calls; CRM and ServiceNow APIs support idempotent creation and status webhooks; business-rule services expose read APIs; Neev AI Models is reachable on a private in-region endpoint with Tier S, Tier G and an embedding model, context-cache pricing, and server-side request logging that can be switched off; the share of logins that become a CQRS request is inside the 2–5 % band used in §20.2.
+**Assumptions (to validate in Phase 0):** the 2–5 % band, and therefore the 500 requests/s resolution target; the 100,000 requests/s figure is a banner-cache ceiling, not an agent target; correlation ID propagated end-to-end across 65+ services; Drishti can expose a Safe API with ≤ 2.5 s P95 for trigger-gated calls; CRM and ServiceNow APIs support idempotent creation and status webhooks; business-rule services expose read APIs; Neev AI Models is reachable on a private in-region endpoint with Tier S, Tier G and an embedding model, context-cache pricing, and server-side request logging that can be switched off; the share of logins that become a CQRS request is inside the 2–5 % band used in §20.2.
 
 **Dependencies:** Drishti team (Safe API, fingerprints, summary tables); MB/NB app teams (SDK integration, failure-event hooks, consent UI); CRM & ServiceNow owners (adapters, categories, assignment groups); Security (reviews, DLP rules); Compliance/DPO (retention, consent); FinOps (budgets).
 

@@ -192,7 +192,7 @@ flowchart LR
 
 ## Production cost controls (Neev, logs, data-access audit)
 
-The poster strategies above cover log ingestion and query bytes. At 1.5 crore daily logins two further lines dominate if they are left open, and both are specified in HLD §20 and LLD §4.15 / §10.7:
+The poster strategies above cover log ingestion and query bytes. At 2 crore daily logins two further lines dominate if they are left open, and both are specified in HLD §20 and LLD §4.15 / §10.7:
 
 | Line | Control |
 |---|---|

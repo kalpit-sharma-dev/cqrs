@@ -9,7 +9,7 @@
 | Data | Cloud SQL for PostgreSQL with pgvector. Memorystore Redis. |
 | Models | NEEV chat API and NEEV embedding API only. Governance and cost sit in NEEV, above the model. CQRS does not host a model. |
 | Place in the estate | One agent among FD, RD, Deposits, Fund Transfer, Statement, Home Loan, Credit Card, and others. CQRS does not implement those products. |
-| Scale used for sizing | 5.5 crore customers, 1.5 crore daily logins. CQRS is invoked only when the orchestrator routes an issue here, not on every login. |
+| Scale used for sizing | 5 crore customers, 2 crore daily logins. CQRS is invoked only when the customer, the channel failure event, or CRM routes an issue here, not on every login. Resolution chain sized to 500 requests/s. |
 
 ---
 
@@ -146,7 +146,7 @@ One database. Schema `cqrs`. The admin deployment uses a role that can write tem
 
 ## 6. Why this is the cost and volume shape
 
-At 1.5 crore logins a day, CQRS must not do work proportional to logins. It does work proportional to **orchestrator routes**.
+At 2 crore logins a day, CQRS must not do work proportional to logins. It does work proportional to **help requests**. Login, splash, balance, and payment submit do not call this agent.
 
 | Design | Effect |
 |---|---|

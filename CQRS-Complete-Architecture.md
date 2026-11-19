@@ -4,6 +4,10 @@ Customer Query Resolution (CQR) answers a logged-in Mobile Banking or Net Bankin
 
 Phase 1 deploys 17 workloads: 15 services plus `cqrs-projections` and `cqrs-indexer`. Phase 2 adds `cqrs-notify`. The count comes from `CQRS-MCP-Microservice-Architecture.md`.
 
+## Scale this diagram is built for
+
+5 crore customers and 2 crore Mobile Banking and Net Banking logins a day. A login is not a call to this system. The design point is 10 lakh help requests a day, about 500 requests a second on the resolution chain, with autoscale to 1,000 and then a shed to the template. A cached banner can answer 100,000 requests a second without the agent, Neev, or a payment-status read. The arithmetic and the control mapping are in `CQRS-Scale-Security-Validation.md`. HLD v1.4 is the binding statement.
+
 ## Diagram
 
 ![CQRS architecture](CQRS-Complete-Architecture.svg)

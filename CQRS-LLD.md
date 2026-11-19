@@ -1538,7 +1538,7 @@ Also per service: `Service`, `ServiceAccount` (Workload Identity annotation), `N
 | Leak | forbidden-term suite over templates/fixtures (blocking) |
 | Deploy dev/sit | Argo CD auto-sync |
 | UAT | e2e scenarios Cases A–D, outage, async, HITL; CRM/SNOW sandboxes; Safe API stub with recorded fixtures |
-| Pre-prod | shadow traffic from prod (responses not returned to customers; Neev stub; no tickets created); load test k6 to 100k rps on Query plane against the stub, with an assertion of zero dials to the Neev host |
+| Pre-prod | shadow traffic from prod (responses not returned to customers; Neev stub; no tickets created); k6 at 1,000 requests/s through the resolution chain and 100,000 requests/s against the banner cache, with an assertion of zero dials to the Neev host |
 | Prod | canary 1 % → 10 % → 50 % → 100 % by Istio weights; module-by-module flags; automatic rollback on SLO burn |
 
 ### 15.3 Database migrations
@@ -1557,7 +1557,7 @@ Also per service: `Service`, `ServiceAccount` (Workload Identity annotation), `N
 | Leak tests | corpus of internal RCA strings (service names, pods, stack traces, SQL, cost lines) must never appear in any output; sanitizer fixtures (internal → safe) | `test/leak`, run in CI and nightly on sampled prod outputs |
 | Integration | services with Postgres/Redis/Pub/Sub emulators; Safe API stub | Testcontainers |
 | E2E scenarios | Case A (functional), B (known technical), C (unknown → RCA), D (severity HIGH → tickets), outage banner, async, HITL approve/reject, dedup, consent flow, feedback → promotion, payment succeeded-despite-error, payment pending, status API down, complaint clock not reset, template rollback leaves the stored sentence unchanged | `test/e2e` |
-| Load | Query plane 100k rps with 70 % functional/known mix; outage burst; cache cold start. Neev adapter is the stub; the test fails if `cqrs_neev_stub_calls_total` is accompanied by any dial metric to the Neev host | k6 + Grafana |
+| Load | Resolution chain at 1,000 requests/s with 70 % functional/known mix; banner cache at 100,000 requests/s with zero agent and zero status calls; cache cold start. Neev adapter is the stub; the test fails if `cqrs_neev_stub_calls_total` is accompanied by any dial metric to the Neev host | k6 + Grafana |
 | Chaos | Drishti down, CRM down, Redis down, Postgres failover; verify degraded modes and no leaks | LitmusChaos |
 | Security | SAST/DAST, dependency scanning, prompt-injection suite, JWT/device-binding negative tests, RBAC tests | OWASP ZAP, gosec |
 | LLM evaluation | classification accuracy ≥ 0.9 on golden set; paraphrase similarity ≥ 0.85; leak 0; latency; tokens/call within 15 % of the approved prompt version | offline harness against recorded Neev responses or the non-prod Neev project, gated release |
