@@ -6,6 +6,6 @@
 
 [Scope workbook guide](CQRS-Scope-PDF-Guide.md) reviews the CQR planning sheet against the concept note and this branch: what to keep, what to rewrite, and the rows the missing tabs still need.
 
-[Developer implementation plan](CQRS-Developer-Implementation-Plan.md) is the build sequence for 5 lakh queries a day: slices, pull requests, the agent shape, and the release gate.
+[Developer implementation plan](CQRS-Developer-Implementation-Plan.md) is the Go build sequence for 5 lakh queries a day: slices, pull requests, the agent shape, and the release gate. Every service is a Go binary.
 
 [Ask Now](Ask-Now-General-Query.md) is the agentic RAG for a general query inside that system.

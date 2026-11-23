@@ -6,7 +6,33 @@
 
 **Behaviour source of truth, in this order.** `CQRS-HLD.md` v1.4 (decisions DD-01 to DD-21), `CQRS-LLD.md` (Go layout, APIs, schema, timeouts), `CQRS-Service-Guide.md` (what each service does), `CQRS-MCP-Microservice-Architecture.md` (the chain). If this plan and the LLD disagree on a field name, the LLD wins. If they disagree on behaviour, the HLD wins.
 
-**Language.** Go 1.23 or newer for every service. TypeScript only for the channel SDK, and only after the admin-portal slice is live. Python only for the offline evaluation job.
+**Language.** Go, and only Go, for every process this team ships. No Python service, no Node service, and no second runtime beside the load-test tool.
+
+## 0. Go stack
+
+Use this set. Do not introduce another HTTP framework, another database driver, or another migration tool.
+
+| Concern | Use |
+|---|---|
+| Version | Go 1.23 or newer. One `go.mod` at the repository root |
+| HTTP at the edge and admin | `net/http`. Problem responses as RFC 9457 JSON |
+| Between services | `google.golang.org/grpc` with the protos in `api/proto` |
+| Postgres | `github.com/jackc/pgx/v5`. Pools live in `internal/platform` |
+| Redis | `github.com/redis/go-redis/v9` |
+| Migrations | `goose`. SQL files in `db/migrations` |
+| JWT | `github.com/lestrrat-go/jwx/v2`, JWKS cached in memory |
+| Templates | `text/template` with an allow-list of fields, as in the LLD |
+| Logs and traces | `log/slog` JSON handler, and the OpenTelemetry Go SDK |
+| Config | environment variables plus a small struct in `internal/platform`. Secrets from a file in dev and Secret Manager in the cluster |
+| Lint and test | `go test ./...`, `go vet`, `golangci-lint`, `staticcheck` |
+| Load | k6 scripts in `test/load` only. k6 is not a service and it is not deployed |
+| Evaluation | `cmd/eval`, a Go command that runs the golden set. Not a notebook and not a Python job |
+
+Each `cmd/<service>` is a `package main` with a `main.go` that builds one static binary. One Dockerfile, multi-stage, `CGO_ENABLED=0`, distroless or scratch. Images are signed.
+
+The Mobile Banking and Net Banking apps stay on their existing React and React Native codebases. They call the Go REST API. This team does not write that UI. The admin portal, for this build, is also a client of the Go admin API.
+
+Layout is the monorepo in `CQRS-LLD.md` section 3. Packages under `internal/` are not imported with a dot import, and domain packages do not import `net/http`, pgx, or the Neev client. Adapters sit at the edge of `cmd/`.
 
 ## 1. What you are building
 
@@ -76,7 +102,7 @@ Do the slices in order. A later slice may not start until the earlier slice's ac
 
 ### Slice 0 — skeleton
 
-**Done when** `docker compose up` starts Postgres and Redis, `cmd/api` answers `/healthz`, and CI is green on an empty module.
+**Done when** `docker compose up` starts Postgres and Redis, the Go binary from `cmd/api` answers `/healthz`, and `go test ./...` is green on CI.
 
 Include the platform package: config from the environment, secret loading from a file in dev and Secret Manager later, logger, tracer, Postgres pool, Redis client. Connection pool for the API path: 20 per pod to start. Measure before raising it.
 
