@@ -4,6 +4,8 @@ Ask Now is the agentic RAG that answers a **general query** for a logged-in Mobi
 
 The concept note calls this the generic logged-in assistant. The HLD calls the free-text path Ask CQR. Both are this service.
 
+The planning sheet photographed in November 2026 uses the same words for a different system. That AskNow is an existing DID product, and the sheet says it is not a feasible entry for CQR. This document is the new general-query path. MVP-1 on that sheet enters through the Admin portal for the DBQ team, not through the DID product.
+
 ## What was checked
 
 | Source | What it contributes |

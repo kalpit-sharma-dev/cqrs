@@ -4,4 +4,6 @@
 
 [Scale and control validation](CQRS-Scale-Security-Validation.md) checks that design at 5 crore customers and 2 crore daily logins, including the Mobile Banking and Net Banking plug-in, RBAC, network, and the RBI controls the design is built to support. HLD v1.4 holds the binding numbers.
 
+[Scope workbook guide](CQRS-Scope-PDF-Guide.md) reviews the CQR planning sheet against the concept note and this branch: what to keep, what to rewrite, and the rows the missing tabs still need.
+
 [Ask Now](Ask-Now-General-Query.md) is the agentic RAG for a general query inside that system.
