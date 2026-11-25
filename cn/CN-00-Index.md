@@ -28,6 +28,7 @@ The prototype footer says the names, amounts, error codes, JIRA keys, policy lim
 | [CN-10-Ops-Auto-RCA.md](CN-10-Ops-Auto-RCA.md) | Error intelligence, use-case registry, JIRA proposals, and sanitised RCA on the investigation ticket. |
 | [CN-11-Contracts.md](CN-11-Contracts.md) | API, action, event, and safe-RCA shapes. |
 | [CN-12-Traceability-and-Validation.md](CN-12-Traceability-and-Validation.md) | Every prototype element mapped to a component, and the checks that must pass before a module is switched on. |
+| [CN-13-Questions-for-Owners.md](CN-13-Questions-for-Owners.md) | The decisions still open, written as questions each owner can answer, and what engineering will do until they reply. |
 
 ## Binding decisions added by this set
 
