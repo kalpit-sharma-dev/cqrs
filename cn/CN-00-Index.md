@@ -29,6 +29,7 @@ The prototype footer says the names, amounts, error codes, JIRA keys, policy lim
 | [CN-11-Contracts.md](CN-11-Contracts.md) | API, action, event, and safe-RCA shapes. |
 | [CN-12-Traceability-and-Validation.md](CN-12-Traceability-and-Validation.md) | Every prototype element mapped to a component, and the checks that must pass before a module is switched on. |
 | [CN-13-Questions-for-Owners.md](CN-13-Questions-for-Owners.md) | The decisions still open, written as questions each owner can answer, and what engineering will do until they reply. |
+| [CN-14-Four-Month-Team.md](CN-14-Four-Month-Team.md) | The people and the screens for a four-month build, and what that release does not include. |
 
 ## Binding decisions added by this set
 
