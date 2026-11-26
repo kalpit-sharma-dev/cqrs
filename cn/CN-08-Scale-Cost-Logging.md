@@ -71,7 +71,7 @@ The allowed event reasons are `LOGIN_FAILURE`, `JOURNEY_ERROR`, `DECLINE`, `DEVI
 
 ## 5. Cost
 
-Prices move and belong on the Neev price card and the GCP billing export. The controls are the architecture.
+Prices move and belong on the Neev price card and the GCP billing export. The monthly list-price bill for the whole running system, pod by pod, is [CN-15-Run-Cost.md](CN-15-Run-Cost.md). The controls below are the architecture.
 
 | Cost driver | Control | Why it stays small at these volumes |
 |---|---|---|
