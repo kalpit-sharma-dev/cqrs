@@ -31,6 +31,7 @@ The prototype footer says the names, amounts, error codes, JIRA keys, policy lim
 | [CN-13-Questions-for-Owners.md](CN-13-Questions-for-Owners.md) | The decisions still open, written as questions each owner can answer, and what engineering will do until they reply. |
 | [CN-14-Four-Month-Team.md](CN-14-Four-Month-Team.md) | The people and the screens for a four-month build, and what that release does not include. |
 | [CN-15-Run-Cost.md](CN-15-Run-Cost.md) | The monthly GCP bill for the whole running system: every pod's CPU and memory, Aerospike, PostgreSQL, Pub/Sub, and the lines that stay at zero. |
+| [CN-16-Coverage-for-Management.md](CN-16-Coverage-for-Management.md) | The page for management: component count, the production infra shape, the cost to show, and the banking controls that are in the design. |
 
 ## Binding decisions added by this set
 
@@ -52,3 +53,4 @@ The prior decisions DD-01 through DD-21 stay in force except where a row below n
 | CN-D12 | One engine, four adapters: Mobile Banking (React Native), Internet Banking (web panel on the same contract), AI Banking (A2A), and CRM staff. The log selector stays `MBR` or `NB`. AI Banking is a caller, not a third log estate. |
 | CN-D13 | The ops console is a staff web application on the bank IdP. It is not a screen in the customer app. |
 | CN-D14 | Rupee limits, personas, error volumes, similarity percentages, and JIRA keys in the prototype are fixtures. Production values are rows in the rule and catalogue stores, approved by the owners named on each journey. |
+| CN-D15 | Production request-path services run three pods in Mumbai, spread across the three zones. Delhi stays at one warm pod per service. Learning and projections may use spot capacity. The two-pod bill in CN-15 remains the eviction-only floor. The figure for management is the three-zone bill in CN-16. |

@@ -133,4 +133,4 @@ A drop does not switch every module on. Capability 5 is the mechanism that keeps
 
 ## 9. Files this set does not change
 
-The HLD, the LLD, the MCP note, the service guide, the scale validation, and the other existing markdown remain the record of the decisions they made. Where a figure in those files differs, CN-D01 and CN-D02 say so, and the later file wins for the figure it names. Behaviour that is not named in CN-D01 through CN-D14 is unchanged.
+The HLD, the LLD, the MCP note, the service guide, the scale validation, and the other existing markdown remain the record of the decisions they made. Where a figure in those files differs, CN-D01 and CN-D02 say so, and the later file wins for the figure it names. Behaviour that is not named in CN-D01 through CN-D15 is unchanged.

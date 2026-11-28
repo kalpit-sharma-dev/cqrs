@@ -22,6 +22,8 @@ Prices are Google Cloud list prices, on-demand, with no committed-use discount a
 
 **$2,453** of the production month is computers that stay on whether or not a customer asks for help: the pods and the Aerospike machines. PostgreSQL is **$870**. At the volumes this design actually produces, Pub/Sub, logging, and BigQuery stay in the single digits or at zero.
 
+The $3,407 is the two-pod Mumbai floor. The figure to take to management is in [CN-16-Coverage-for-Management.md](CN-16-Coverage-for-Management.md): three pods on each request-path service in Mumbai, so one zone can be lost, and spot capacity for the learning plane. That selection is **$3,676 a month** on demand.
+
 ## Why 1.7 crore logins are not the bill
 
 | What happens 1.7 crore times a day | What this system does | Effect on this bill |
