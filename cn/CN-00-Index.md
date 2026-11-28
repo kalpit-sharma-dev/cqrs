@@ -32,6 +32,7 @@ The prototype footer says the names, amounts, error codes, JIRA keys, policy lim
 | [CN-14-Four-Month-Team.md](CN-14-Four-Month-Team.md) | The people and the screens for a four-month build, and what that release does not include. |
 | [CN-15-Run-Cost.md](CN-15-Run-Cost.md) | The monthly GCP bill for the whole running system: every pod's CPU and memory, Aerospike, PostgreSQL, Pub/Sub, and the lines that stay at zero. |
 | [CN-16-Coverage-for-Management.md](CN-16-Coverage-for-Management.md) | The page for management: component count, the production infra shape, the cost to show, and the banking controls that are in the design. |
+| [CN-17-Service-Detail.md](CN-17-Service-Detail.md) | What each of the eighteen services does: features, calls, data, failure, and the technical bounds. |
 
 ## Binding decisions added by this set
 
