@@ -4,7 +4,26 @@
 
 AI-Powered | Customer-Centric | Secure | Scalable — 5.5 Crore Customers | 1.5 Crore Daily Logins
 
-Companion diagram to Blueprint §14.1.3 (CQRS planes) and Implementation Plan §17. Stages 1–7 and 10 are the customer-facing resolution path; stage 8 is the optimized data access layer; stage 9 is the ticketing path taken only for unknown / technical issues.
+Companion diagram to HLD v1.3 and LLD v1.3. Stages 1–7 and 10 are the resolution path. Stage 8 is the data layer. Stage 9 is ticketing, taken only when DD-09 says so.
+
+## How this flow is deployed
+
+The stages below are the behaviour. HLD §9.4 is the process that runs each stage. The agent does not call a stage in-process. It calls `cqrs-mcp`, and MCP calls the owner.
+
+| Stage | Deployable |
+|---|---|
+| 1 Channel | Release 1: CRM. Release 2: MB/NB SDK and the custom UI |
+| 2 API Gateway | `cqrs-api`. Bank edge keeps device risk and bot scoring |
+| 3 Intent | `cqrs-intent` and `cqrs-context`, after `cqrs-orchestrator` opens the case |
+| 4 Safe RCA | `cqrs-decision` evaluates C1–C7 / F1–F7. `cqrs-evidence` calls Drishti only when the gate returns run. FPN selects MB or NB |
+| 5 Resolution engine | `cqrs-agent` plans. `cqrs-decision` decides |
+| 6 Functional or technical | `cqrs-intent` and `cqrs-decision` |
+| 7 Known or unknown | `cqrs-knowledge` |
+| 8 Data sources | Drishti for raw logs. `cqrs-projections` for summary tables. `cqrs-health` reads Redis |
+| 9 Ticketing | `cqrs-tickets` |
+| 10 Customer-safe output | `cqrs-guidance`. Neev, when used, is `cqrs-model-gateway` only |
+
+`cqrs-agent` to `cqrs-mcp` is MCP over mTLS. Every other internal hop is gRPC over mTLS. Release 2 adds A2A from the AI Banking orchestrator to `cqrs-orchestrator`.
 
 ## End-to-end flow
 
@@ -173,7 +192,7 @@ flowchart LR
 
 ## Production cost controls (Neev, logs, data-access audit)
 
-The poster strategies above cover log ingestion and query bytes. At 1.5 crore daily logins two further lines dominate if they are left open, and both are specified in HLD §20 and LLD §4.15 / §10.7:
+The poster strategies above cover log ingestion and query bytes. At 2 crore daily logins two further lines dominate if they are left open, and both are specified in HLD §20 and LLD §4.15 / §10.7:
 
 | Line | Control |
 |---|---|

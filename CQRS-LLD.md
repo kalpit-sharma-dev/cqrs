@@ -4,11 +4,11 @@
 | Field | Value |
 |---|---|
 | Document | CQRS Low-Level Design (LLD) — Go implementation |
-| Version | 1.2 |
+| Version | 1.3 |
 | Status | Draft for engineering review |
-| Date | 22 October 2026 |
+| Date | 28 October 2026 |
 | Classification | Internal |
-| Parent | `CQRS-HLD.md` v1.2 (design decisions DD-01…DD-18 apply; §20 is the cost baseline; §11.7–§11.9 are the payment, statement and locale rules) |
+| Parent | `CQRS-HLD.md` v1.3 (DD-01…DD-21 apply; §9.4 is the deploy list; §20 is the cost baseline; §11.7–§11.9 are the payment, statement and locale rules) |
 | Implementation language | Go 1.23+ for all CQRS services (HLD DD-07); Python permitted for offline evaluation and embedding batch jobs; TypeScript for the MB/NB SDK |
 | Platform | GKE + ASM/Istio, Cloud SQL PostgreSQL 16 + pgvector, Memorystore Redis 7, Pub/Sub, BigQuery, **Neev AI Models** (private in-region API), Secret Manager, Cloud SQL Auth Proxy / Workload Identity |
 
@@ -31,7 +31,7 @@ Detailed design for every CQRS service in HLD §9.2, the Drishti Safe API contra
 | Time | RFC 3339 UTC in APIs; `timestamptz` in PostgreSQL; display in IST at the channel |
 | Errors | RFC 9457 problem details `{type, title, status, detail, instance, code, correlationId}`; codes in §5.6 |
 | Idempotency | `Idempotency-Key` header mandatory on all Command-plane POSTs; stored 24 h |
-| Headers | `X-Correlation-Id` (mandatory), `X-Channel` (`MB`/`NB`), `X-App-Version`, `X-Device-Id` (hashed), `Authorization: Bearer <channel JWT>`, `Accept-Language` |
+| Headers | `X-Correlation-Id` (mandatory), `X-Channel` (`MB`/`NB`), `X-FPN` (`MBR` or `NB`, mandatory), `X-Audience` (`STAFF` for CRM, `CUSTOMER` for release 2), `X-App-Version`, `X-Device-Id` (hashed), `Authorization: Bearer <channel JWT or CRM token>`, `Accept-Language` |
 | Logging | Structured JSON; never log request bodies, prompts or completions; PII masked; INFO is one summary line per request at the gateway, WARN/ERROR elsewhere; every line carries `correlationId`, `resolutionId`, `service`, `version` |
 | Naming | Services `cqrs-<name>`; Go modules `github.com/<org>/cqrs`; packages lower-case; Pub/Sub topics `cqrs.<domain>.<event>.v<n>` |
 | Config | 12-factor env vars + ConfigMaps; secrets only from Secret Manager; feature flags from `cqrs-admin` (cached) |
@@ -41,22 +41,29 @@ Detailed design for every CQRS service in HLD §9.2, the Drishti Safe API contra
 
 ## 2. Service catalogue
 
+HLD §9.4 is the deploy list (DD-19, DD-21). Package names in §4 stay the code packages. The process that runs them is this table. `cqrs-rca-gate` and `cqrs-rules` are libraries inside `cqrs-decision`. `cqrs-intake` is a package inside `cqrs-orchestrator`. `drishti-safe-api` is not a CQRS deployment.
+
 | Service | Plane | Responsibility | Protocol | Min/Max replicas (prod) | P95 budget | Owner |
 |---|---|---|---|---|---|---|
-| `cqrs-gateway` | Q+C | Auth, validation, PII masking, rate limit, fraud guard, routing | HTTPS in / gRPC out | 6 / 120 | 60 ms | CQRS platform |
-| `cqrs-intake` | Q | Persist request, dedup, cache short-circuit, orchestrate sync pipeline | gRPC | 6 / 100 | 40 ms | CQRS core |
-| `cqrs-intent` | Q | Error-catalogue mapping, rules check, fingerprint lookup, classifier | gRPC | 6 / 100 | 150 ms | CQRS core |
-| `cqrs-resolution` | Q | ReAct orchestrator, sub-agent roles, tool registry, decision | gRPC | 8 / 150 | 300 ms (+RCA) | CQRS core |
-| `cqrs-rca-gate` | Q | C1–C7 / F1–F7 evaluation | gRPC (library + service) | 4 / 60 | 20 ms | CQRS core |
-| `cqrs-explain` | Q | Response composition, templates, LLM paraphrase, output validation | gRPC | 6 / 100 | 50 ms / 1.2 s | CQRS CX |
-| `cqrs-ticket` | C | Ticket decision execution, outbox, CRM/SNOW adapters, HITL queue | gRPC + Pub/Sub | 3 / 40 | async | CQRS integrations |
-| `cqrs-knowledge` | Q | Embeddings search (pgvector), runbook/KB retrieval, similar errors | gRPC | 4 / 60 | 80 ms | CQRS AI |
-| `cqrs-rules` | Q | Business-rules adapter + cache | gRPC | 4 / 60 | 60 ms | CQRS core |
-| `cqrs-learning` | C | Feedback, fingerprint statistics, pattern promotion, dataset export | Pub/Sub | 2 / 10 | async | CQRS AI |
-| `cqrs-projection-workers` | C | BigQuery → PostgreSQL summary projections; event projections | Pub/Sub + cron | 2 / 10 | 15-min heartbeat | CQRS data |
-| `cqrs-admin` | C | Catalogue/templates/rules/flags/kill switch/HITL/dashboards API | HTTPS (internal) | 2 / 6 | — | CQRS platform |
-| `model-gateway` | Q | Sole client of Neev AI Models: tiered calls, token caps, caches, daily budget shed | gRPC | 3 / 40 | 1.2 s | AI platform |
-| `drishti-safe-api` | — | Safe Abstraction Layer (sanitizer) in Drishti namespace | HTTPS/gRPC | 3 / 40 | 2.5 s | Drishti + CQRS (joint) |
+| `cqrs-api` | Q+C | Auth, validation, PII masking, rate limit, FPN, audience. Was `cqrs-gateway` | HTTPS in / gRPC out | 6 / 120 | 60 ms | CQRS platform |
+| `cqrs-orchestrator` | Q | Case, dedup, F7, deadline, iteration cap. Was `cqrs-intake` plus the workflow half of `cqrs-resolution` | gRPC in. A2A in release 2 | 6 / 100 | 40 ms plus the loop | CQRS core |
+| `cqrs-agent` | Q | Bounded loop. The only MCP client. Was the loop half of `cqrs-resolution` | gRPC in / MCP out | 8 / 150 | 300 ms (+RCA) | CQRS core |
+| `cqrs-mcp` | Q | Fixed tool catalogue, authz, audit | MCP Streamable HTTP in / gRPC out | 6 / 100 | inside the loop | CQRS core |
+| `cqrs-intent` | Q | Catalogue, fingerprint, in-process classifier. Neev only via the model gateway | gRPC | 6 / 100 | 150 ms | CQRS core |
+| `cqrs-context` | Q | Ownership check and the DD-17 status read | gRPC | 6 / 80 | 250 ms | CQRS core |
+| `cqrs-decision` | Q | Rules adapter and C1–C7 / F1–F7. Was `cqrs-rules` and `cqrs-rca-gate` | gRPC | 6 / 80 | 80 ms | CQRS core |
+| `cqrs-knowledge` | Q | pgvector search, runbook and similar-error retrieval | gRPC | 4 / 60 | 80 ms | CQRS AI |
+| `cqrs-evidence` | Q | Drishti Safe API client. One tool for MB and NB, selected by FPN | gRPC in / HTTPS to Drishti | 4 / 40 | 2.5 s | CQRS core |
+| `cqrs-health` | Q | Redis snapshot of service and partner-bank health | gRPC | 3 / 20 | 20 ms | CQRS core |
+| `cqrs-guidance` | Q | Templates, forbidden terms, frozen sentence. Was `cqrs-explain` | gRPC | 6 / 100 | 50 ms / 1.2 s | CQRS CX |
+| `cqrs-model-gateway` | Q | Sole Neev client. Caps, cache, daily shed. Was `model-gateway` | gRPC in / HTTPS to Neev | 3 / 40 | 1.2 s | CQRS AI |
+| `cqrs-tickets` | C | Outbox, HITL, CRM and ServiceNow. Was `cqrs-ticket` | gRPC + Pub/Sub | 3 / 40 | async | CQRS integrations |
+| `cqrs-learning` | C | Feedback, fingerprint statistics, pattern promotion | Pub/Sub | 2 / 10 | async | CQRS AI |
+| `cqrs-projections` | C | BigQuery summary tables to PostgreSQL. The only BigQuery identity. Was `cqrs-projection-workers` | cron + Pub/Sub | 2 / 10 | 15-min heartbeat | CQRS data |
+| `cqrs-indexer` | — | Batch embeddings through the model gateway | CronJob | 0 when idle | — | CQRS AI |
+| `cqrs-admin` | C | Catalogue, templates, flags, kill switch, HITL API | HTTPS internal | 2 / 6 | — | CQRS platform |
+| `cqrs-notify` | C | Release 2 only. Push and SMS | Pub/Sub | not deployed in release 1 | async | CQRS CX |
+| `drishti-safe-api` | — | Sanitiser in the Drishti namespace (DD-02) | HTTPS | 3 / 40 | 2.5 s | Drishti + CQRS |
 
 ---
 
@@ -65,19 +72,24 @@ Detailed design for every CQRS service in HLD §9.2, the Drishti Safe API contra
 ```
 cqrs/
 ├── cmd/
-│   ├── gateway/            main.go
-│   ├── intake/
+│   ├── api/                main.go   was gateway
+│   ├── orchestrator/                 was intake + workflow
+│   ├── agent/                        MCP client, was the resolution loop
+│   ├── mcp/
 │   ├── intent/
-│   ├── resolution/
-│   ├── rcagate/
-│   ├── explain/
-│   ├── ticket/
+│   ├── context/
+│   ├── decision/                     rules + rca gate
 │   ├── knowledge/
-│   ├── rules/
+│   ├── evidence/                     safe RCA client
+│   ├── health/
+│   ├── guidance/                     was explain
+│   ├── modelgateway/
+│   ├── tickets/
 │   ├── learning/
 │   ├── projections/
+│   ├── indexer/
 │   ├── admin/
-│   └── modelgateway/
+│   └── notify/                       release 2
 ├── internal/
 │   ├── domain/             core types: Resolution, IntentDecision, RCADecision, SafeRCA, Ticket, Template
 │   ├── gateway/            auth, ratelimit, fraudguard, masking, routing
@@ -118,7 +130,7 @@ cqrs/
 
 ## 4. Component designs
 
-### 4.1 `cqrs-gateway`
+### 4.1 `cqrs-api` (was `cqrs-gateway`)
 
 **Pipeline (per request):** TLS termination is upstream (Istio). Middleware chain:
 
@@ -150,10 +162,10 @@ type Masker interface {
 
 **Failure handling:** JWKS unavailable → use cached keys up to 1 h, else `503`; Redis unavailable → local limiter with 50 % of limits + alert; fraud service unavailable → rules-only mode.
 
-### 4.2 `cqrs-intake`
+### 4.2 Intake package inside `cqrs-orchestrator` (was `cqrs-intake`)
 
 - `Resolve(ctx, ResolveRequest) (ResolveResponse)` — synchronous pipeline coordinator with a **deadline budget** (configurable: 6 s sync, after which it returns `202` with `resolutionId`).
-- Steps: dedup key `sha256(customerToken|correlationId|errorCode)` in Redis (`SETNX`, 60 s) → if exists return cached result (`cache:res:<key>`), honouring F7. Persist `resolution_request` (status `RECEIVED`). Call `cqrs-intent` → `cqrs-resolution` → `cqrs-explain`. Persist `resolution_result`. Publish `cqrs.resolution.completed.v1`. Cache result (TTL 10 min).
+- Steps, running inside `cqrs-orchestrator`: dedup key `sha256(customerToken|correlationId|errorCode)` in Redis (`SETNX`, 60 s) → if exists return the frozen sentence (`cache:res:<key>`), honouring F7. Persist `resolution_request` (status `RECEIVED`). Call `cqrs-agent`. The agent calls MCP. MCP calls intent, context, decision, guidance, and the other tools. Persist `resolution_result`. Publish `cqrs.resolution.completed.v1`. Cache result (TTL 10 min).
 - Async completion: when deadline hits, `resolution_request.status=PENDING_ASYNC`; resolution continues in a worker goroutine pool with its own budget (30 s); result stored; push notification request emitted (`cqrs.notification.requested.v1`) and available via `GET /v1/cqrs/q/resolutions/{id}`.
 
 ### 4.3 `cqrs-intent`
@@ -179,7 +191,9 @@ type IntentDecision struct {
 
 **Caches:** error catalogue in memory (reload on `cqrs.catalog.changed`); fingerprint summary via Redis read-through to PostgreSQL `fingerprint_summary`.
 
-### 4.4 `cqrs-resolution` (ReAct orchestrator)
+### 4.4 `cqrs-agent` (ReAct loop, was `cqrs-resolution`)
+
+The case row and the deadline live in `cqrs-orchestrator`. This process only runs the loop. `ToolRegistry` in production is an MCP client of `cqrs-mcp`. The Go interface below is the port. Tests use an in-memory fake. Production `Invoke` is one MCP call, then `cqrs-mcp` makes the gRPC call to the owner in §2. Max steps remain 3. One `get_safe_rca`. One `neev.chat`, and that chat is executed by `cqrs-model-gateway`, not by this process.
 
 **Loop controller**
 
@@ -232,9 +246,9 @@ type Decision struct {
 }
 ```
 
-### 4.5 `cqrs-rca-gate`
+### 4.5 `cqrs-rca-gate` (library inside `cqrs-decision`)
 
-Pure function over inputs + two lookups (frequency window, health tables). Implemented as a library embedded in `cqrs-resolution` and also exposed as a service for admin "what-if" evaluation. Logic in §10.2.
+Pure function over inputs + two lookups (frequency window, health tables). It is not a Deployment. `cqrs-decision` calls it while handling the MCP tool `decide`. Admin "what-if" uses the same function through `cqrs-admin`. Logic in §10.2.
 
 ### 4.6 Safe RCA client (`internal/safe`)
 
@@ -285,7 +299,7 @@ Implemented in the Drishti namespace; CQRS owns the contract tests and the forbi
 - Rules covered: cooling periods, daily/transaction limits, account & transaction rules (memo/freeze/dormant), module-specific rules, error → functional mapping, next-best-action rules, KYC status.
 - Versioned snapshot ID stored on every decision for audit.
 
-### 4.9 `cqrs-explain`
+### 4.9 `cqrs-guidance` (was `cqrs-explain`)
 
 - `Compose(ctx, Decision, Locale, Channel) (CustomerResponse)`.
 - **Template engine:** Go `text/template` with strict allow-listed variables (`{{.RetryAfterMin}}`, `{{.TicketRef}}`, `{{.EstimatedRecoveryMin}}`); templates stored in `safe_message_template` (versioned, HITL-approved, per locale).
@@ -921,18 +935,20 @@ Dead-letter topics `*.dlq` with alerting at depth > 100 or age > 10 min. Exactly
 
 ## 8. Sequence diagrams
 
+Participants use the HLD §9.4 names. An arrow from `cqrs-agent` to a tool service is an MCP call to `cqrs-mcp`, which then makes the gRPC call. The diagrams omit that hop where it would only repeat.
+
 ### 8.1 Case A — functional failure (no RCA, no logs)
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant SDK as MB/NB SDK
-    participant GW as cqrs-gateway
-    participant IN as cqrs-intake
+    participant GW as cqrs-api
+    participant IN as cqrs-orchestrator
     participant IT as cqrs-intent
     participant RU as cqrs-rules
-    participant RS as cqrs-resolution
-    participant EX as cqrs-explain
+    participant RS as cqrs-agent
+    participant EX as cqrs-guidance
     SDK->>GW: POST /v1/cqrs/q/resolve (UPI, errorCode U30, correlationId)
     GW->>GW: JWT, device binding, mask, rate limit, fraud guard
     GW->>IN: Resolve(req)
@@ -959,14 +975,14 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant SDK as MB/NB SDK
-    participant IN as cqrs-intake
+    participant IN as cqrs-orchestrator
     participant IT as cqrs-intent
-    participant RS as cqrs-resolution
+    participant RS as cqrs-agent
     participant GT as rca-gate
     participant RD as Redis
     participant SA as drishti-safe-api
     participant DR as Drishti RCA engine
-    participant EX as cqrs-explain
+    participant EX as cqrs-guidance
     participant PS as Pub/Sub
     participant TK as cqrs-ticket
     participant CRM as CRM
@@ -1011,8 +1027,8 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant SDK as MB/NB SDK
-    participant IN as cqrs-intake
-    participant RS as cqrs-resolution
+    participant IN as cqrs-orchestrator
+    participant RS as cqrs-agent
     participant SA as drishti-safe-api
     participant PS as Pub/Sub
     participant W as resolution async worker
@@ -1042,7 +1058,7 @@ sequenceDiagram
     participant PJ as projections / outage detector
     participant AD as cqrs-admin (HITL)
     participant RD as Redis
-    participant GW as cqrs-gateway
+    participant GW as cqrs-api
     participant TK as cqrs-ticket
     participant SN as ServiceNow
     participant SDK as MB/NB SDK
@@ -1067,7 +1083,7 @@ sequenceDiagram
 sequenceDiagram
     autonumber
     participant SDK as MB/NB SDK
-    participant GW as cqrs-gateway
+    participant GW as cqrs-api
     participant PS as Pub/Sub
     participant LN as cqrs-learning
     participant AD as cqrs-admin (HITL)
@@ -1379,7 +1395,7 @@ Backpressure: Command-plane consumers use flow control (max outstanding messages
 | Control | Implementation detail |
 |---|---|
 | JWT validation | `github.com/lestrrat-go/jwx` with JWKS cache; required claims `sub, aud, exp, iat, device_id, channel, session_id`; clock skew ≤ 30 s |
-| mTLS | Istio `PeerAuthentication STRICT` in `cqrs` and `drishti` namespaces; `AuthorizationPolicy` allowing only `cqrs-resolution` → `drishti-safe-api` |
+| mTLS | Istio `PeerAuthentication STRICT` in `cqrs` and `drishti` namespaces. `AuthorizationPolicy`: only `cqrs-agent` may call `cqrs-mcp`; only `cqrs-evidence` may call `drishti-safe-api`; only `cqrs-model-gateway` may call Neev |
 | Workload identity | GKE Workload Identity for Cloud SQL, Pub/Sub, BigQuery, Secret Manager and the Neev credential; least-privilege service accounts per service. Only `model-gateway` can invoke Neev |
 | Secrets | Secret Manager + CSI driver; rotation ≤ 90 d; no secrets in env dumps/logs |
 | PII masking | `internal/gateway/masking` regex set + Luhn; unit-tested corpus; masked tokens preserved for template rendering only when needed |
@@ -1522,7 +1538,7 @@ Also per service: `Service`, `ServiceAccount` (Workload Identity annotation), `N
 | Leak | forbidden-term suite over templates/fixtures (blocking) |
 | Deploy dev/sit | Argo CD auto-sync |
 | UAT | e2e scenarios Cases A–D, outage, async, HITL; CRM/SNOW sandboxes; Safe API stub with recorded fixtures |
-| Pre-prod | shadow traffic from prod (responses not returned to customers; Neev stub; no tickets created); load test k6 to 100k rps on Query plane against the stub, with an assertion of zero dials to the Neev host |
+| Pre-prod | shadow traffic from prod (responses not returned to customers; Neev stub; no tickets created); k6 at 1,000 requests/s through the resolution chain and 100,000 requests/s against the banner cache, with an assertion of zero dials to the Neev host |
 | Prod | canary 1 % → 10 % → 50 % → 100 % by Istio weights; module-by-module flags; automatic rollback on SLO burn |
 
 ### 15.3 Database migrations
@@ -1541,7 +1557,7 @@ Also per service: `Service`, `ServiceAccount` (Workload Identity annotation), `N
 | Leak tests | corpus of internal RCA strings (service names, pods, stack traces, SQL, cost lines) must never appear in any output; sanitizer fixtures (internal → safe) | `test/leak`, run in CI and nightly on sampled prod outputs |
 | Integration | services with Postgres/Redis/Pub/Sub emulators; Safe API stub | Testcontainers |
 | E2E scenarios | Case A (functional), B (known technical), C (unknown → RCA), D (severity HIGH → tickets), outage banner, async, HITL approve/reject, dedup, consent flow, feedback → promotion, payment succeeded-despite-error, payment pending, status API down, complaint clock not reset, template rollback leaves the stored sentence unchanged | `test/e2e` |
-| Load | Query plane 100k rps with 70 % functional/known mix; outage burst; cache cold start. Neev adapter is the stub; the test fails if `cqrs_neev_stub_calls_total` is accompanied by any dial metric to the Neev host | k6 + Grafana |
+| Load | Resolution chain at 1,000 requests/s with 70 % functional/known mix; banner cache at 100,000 requests/s with zero agent and zero status calls; cache cold start. Neev adapter is the stub; the test fails if `cqrs_neev_stub_calls_total` is accompanied by any dial metric to the Neev host | k6 + Grafana |
 | Chaos | Drishti down, CRM down, Redis down, Postgres failover; verify degraded modes and no leaks | LitmusChaos |
 | Security | SAST/DAST, dependency scanning, prompt-injection suite, JWT/device-binding negative tests, RBAC tests | OWASP ZAP, gosec |
 | LLM evaluation | classification accuracy ≥ 0.9 on golden set; paraphrase similarity ≥ 0.85; leak 0; latency; tokens/call within 15 % of the approved prompt version | offline harness against recorded Neev responses or the non-prod Neev project, gated release |

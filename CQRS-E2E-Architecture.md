@@ -5,12 +5,12 @@
 | Field | Value |
 |---|---|
 | Document | CQRS end-to-end architecture |
-| Version | 1.0 |
+| Version | 1.1 |
 | Status | Draft for architecture review |
-| Date | 22 October 2026 |
+| Date | 28 October 2026 |
 | Classification | Internal |
-| Parent | `CQRS-HLD.md` v1.2 and `CQRS-LLD.md` v1.2. Those documents remain the requirement and implementation baseline. This document is the diagrammed system view. |
-| Scale baseline (given) | 5.5 crore customers, 1.5 crore daily logins, 65+ MB/NB/Common Services |
+| Parent | `CQRS-HLD.md` v1.3 and `CQRS-LLD.md` v1.3. Those documents remain the requirement and implementation baseline. This document is the diagrammed system view. Deploy names are HLD §9.4. |
+| Scale baseline (given) | 5 crore customers, 2 crore daily logins, 65+ MB/NB/Common Services. A login is not a CQRS request. HLD v1.4 |
 | Platform | GKE, Cloud SQL, Memorystore, Pub/Sub, BigQuery, Cloud Logging, Cloud Storage, Secret Manager, Cloud KMS. Model calls go only to **Neev AI Models**. Raw logs and engineer RCA stay in **Drishti**. |
 
 > **Labelling.** **FACT** is given by the estate or the parent HLD. **DESIGN DECISION** is binding here. **ASSUMPTION** must be validated. **OPTION** is not adopted unless named. This document does not invent GCP list prices, measured throughput, or a claim that the platform has zero failures.
@@ -30,7 +30,7 @@ Two planes stay apart.
 
 The customer plane does not query Cloud Logging or BigQuery. Drishti does, and only after a trigger gate, and only long enough to return a Safe RCA Object. Neev is called from `model-gateway` alone, on a small minority of requests, with hard token caps. A payment screen that failed is not treated as "please pay again" until the transaction-status API says the debit did not happen.
 
-Logical agent roles (intent, journey, investigation, guidance, ticketing, policy) run inside `cqrs-resolution` as ordinary Go calls. They are not eight network services, and they do not speak MCP or A2A on the customer path. MCP remains an option on the Drishti side if several internal teams must publish tools. A2A is not used.
+Logical roles stay a fixed tool catalogue (HLD DD-06). From HLD v1.3 they are reached through one MCP server: `cqrs-orchestrator` owns the case, `cqrs-agent` is the only MCP client, and `cqrs-mcp` calls the tool service over gRPC (DD-19). Release 1 is CRM. Release 2 adds the SDK and an A2A call from the existing AI Banking orchestrator (DD-20). CQR does not call the other product agents. The RCA gate is code inside `cqrs-decision`, not its own service (DD-21).
 
 ---
 
@@ -40,7 +40,7 @@ Logical agent roles (intent, journey, investigation, guidance, ticketing, policy
 
 | ID | Assumption | If it is wrong |
 |---|---|---|
-| A1 | 2–5 % of daily logins become a CQRS request. Capacity and cost use the high end, 7.5 lakh requests/day | Resize HPA and the Neev ceiling after Phase 0 telemetry |
+| A1 | 2–5 % of daily logins become a CQRS request. Capacity and cost use the high end, 10 lakh requests/day, about 500 requests/s on the resolution chain. The 100,000 requests/s ceiling is the banner cache only | Resize HPA and the Neev ceiling after Phase 0 telemetry |
 | A2 | The payment domain already exposes a read-only transaction-status API keyed by transaction id **and** customer | CQRS cannot ship payment modules until that API exists. There is no fallback that tells the customer to pay again |
 | A3 | Correlation ID is already propagated on in-scope MB/NB journeys | Phase 0 is an audit and a fix, not a CQRS feature that invents ids |
 | A4 | Neev is a private in-region HTTP API with a small classifier, a small generative model, an embedding model, and usage metadata. Server-side prompt logging can be switched off | The adapter stays a stub. No public model endpoint is introduced |
@@ -65,7 +65,7 @@ Logical agent roles (intent, journey, investigation, guidance, ticketing, policy
 
 ## 3. End-to-end system overview
 
-A logged-in customer hits a failure or taps Ask CQR. The channel SDK sends the channel JWT, the journey's correlation id, and, for a payment, the transaction id. `cqrs-gateway` proves the session. `cqrs-intake` dedups. `cqrs-intent` classifies from the error catalogue, business rules and fingerprints. On a payment module, `cqrs-resolution` reads transaction status **before** any RCA and **before** any retry sentence.
+Release 1: CRM submits the issue with FPN `MBR` or `NB`, the correlation id, and, for a payment, the transaction id. `cqrs-api` proves the caller. `cqrs-orchestrator` dedups. `cqrs-agent` asks MCP for classification, context, a known pattern, and health. On a payment module, `cqrs-context` reads transaction status **before** any RCA and **before** any retry sentence. Release 2 uses the same path from the SDK, and from the AI Banking orchestrator over A2A.
 
 If the debit is pending, unknown, reversed, or the status API fails, the composer returns a frozen "do not pay again" or success/reversal sentence and stops. If the debit did not happen, the RCA gate decides whether Drishti may run. Drishti queries its own summaries and, only when the gate says so, a bounded log lookup, then returns a Safe RCA Object. The composer renders an approved template. Neev may paraphrase that template only when the flag is on, the money state allows it, and the cache misses. Tickets are written asynchronously through an outbox. The contact centre later reads the frozen sentence. Engineers use Drishti, not CQRS, for stack-level RCA.
 
@@ -255,111 +255,105 @@ The operational source of truth is the banking service's own database, reached b
 
 ```mermaid
 flowchart TB
-  RS["cqrs-resolution, one deployable"]
-  subgraph ROLES["Logical roles, in-process calls"]
-    P["Policy check"]
-    F["Functional role"]
-    T["Technical role"]
-    K["Knowledge role"]
-    G["Guidance role"]
-    C["Ticket role, decides only"]
+  ORCH["cqrs-orchestrator"]
+  AG["cqrs-agent"]
+  MCP["cqrs-mcp"]
+  subgraph TOOLS["Tool services, gRPC from MCP"]
+    INT["cqrs-intent"]
+    CTX["cqrs-context"]
+    DEC["cqrs-decision, rules and gate"]
+    KN["cqrs-knowledge"]
+    EV["cqrs-evidence"]
+    GD["cqrs-guidance"]
+    TK["cqrs-tickets"]
   end
-  subgraph TOOLS["Allowed tools"]
-    TR["rules.Evaluate"]
-    TT["txnStatus.Get"]
-    TG["rcaGate.Evaluate"]
-    TS["safeRca.Get"]
-    TK["knowledge.Search"]
-    TP["ticket.Propose"]
-  end
-  EX["cqrs-explain"]
-  MG["model-gateway"]
-  OUT["Outbox to cqrs-ticket"]
+  MG["cqrs-model-gateway"]
+  NEEV["Neev"]
 
-  RS --> P --> F & T
-  F --> TR
-  T --> TT
-  T --> TG --> TS
-  F --> TK
-  T --> TK
-  G --> EX
-  EX --> MG
-  C --> TP --> OUT
-  F --> G
-  T --> G
+  ORCH --> AG -->|MCP| MCP
+  MCP --> INT & CTX & DEC & KN & EV & GD & TK
+  INT --> MG
+  GD --> MG
+  MG --> NEEV
 ```
 
-Roles share a deadline, a step cap of 3, and a tool allow-list enforced by OPA before the call. There is no arrow from a role back to itself. There is no arrow from a role to Neev. There is no arrow from a role to a payment command API.
+The agent shares a deadline and a step cap of 3 with the orchestrator. `cqrs-mcp` enforces the allow-list before the gRPC call. There is no arrow from the agent to Neev, to Postgres, or to a payment command API. Intent and guidance reach Neev only through `cqrs-model-gateway`.
 
 ---
 
 ## 5. Diagram B — Customer query sequence
 
-Scenario: a logged-in customer asks "Why did my payment fail?" The app already has the correlation id of the failed call and the transaction id. The customer is not trusted as the owner of that transaction id until the gateway binds it to the JWT and the status API confirms the pair.
+Scenario: release 2, a logged-in customer asks "Why did my payment fail?" Release 1 is the same sequence with CRM in place of the app. The caller is not trusted as the owner of the transaction id until `cqrs-api` binds the session and `cqrs-context` confirms the pair.
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor C as Customer
   participant App as MB or NB
-  participant GW as cqrs-gateway
-  participant IN as cqrs-intake
-  participant IT as cqrs-intent
-  participant RS as cqrs-resolution
-  participant TS as Txn status API
-  participant GT as rca-gate
+  participant API as cqrs-api
+  participant OR as cqrs-orchestrator
+  participant AG as cqrs-agent
+  participant MCP as cqrs-mcp
+  participant CTX as cqrs-context
+  participant DEC as cqrs-decision
   participant DR as drishti-safe-api
-  participant EX as cqrs-explain
-  participant NV as Neev
-  participant TK as cqrs-ticket
+  participant GD as cqrs-guidance
+  participant MG as model-gateway
+  participant TK as cqrs-tickets
 
   C->>App: Why did my payment fail
-  App->>GW: POST /v1/cqrs/q/resolve, JWT, correlationId, transactionId
-  GW->>GW: JWT, device bind, mask, rate limit
-  alt Token invalid or device mismatch
-    GW-->>App: 401, no downstream call
+  App->>API: POST /v1/cqrs/q/resolve, JWT, FPN, correlationId, transactionId
+  API->>API: Token, mask, rate limit
+  alt Token invalid
+    API-->>App: 401, no downstream call
   else Accepted
-    GW->>IN: Sync gRPC, customer hash from JWT
-    IN->>IN: Dedup on customer, correlation, error
-    IN->>IT: Sync classify
-    IT-->>RS: IntentDecision, no Neev unless free text and low confidence
-    RS->>TS: Sync Get status, txn id plus customer hash, 400 ms, no retry
+    API->>OR: gRPC
+    OR->>OR: Dedup, else return the frozen sentence
+    OR->>AG: Run episode
+    AG->>MCP: classify_issue and get_context
+    MCP->>CTX: gRPC status read, 400 ms, no retry
     alt Not owner
-      TS-->>RS: Not found for this customer
-      RS-->>App: 403, no RCA
-    else Status API error or pending or deemed
-      RS->>EX: PENDING_UNKNOWN template, paraphrase off
-      EX-->>App: Do not pay again. Sync response
+      CTX-->>AG: Not found for this customer
+      AG-->>App: 403, no RCA
+    else Pending, unknown, or status API down
+      AG->>MCP: render_guidance
+      MCP->>GD: PENDING template, paraphrase off
+      GD-->>App: Do not pay again
     else Succeeded
-      RS->>EX: Success template
-      EX-->>App: Payment succeeded. Sync response
+      AG->>MCP: render_guidance
+      MCP->>GD: Success template
+      GD-->>App: Payment succeeded
     else Reversed
-      RS->>EX: Reversal template
-      EX-->>App: Payment was reversed. Sync response
+      AG->>MCP: render_guidance
+      MCP->>GD: Reversal template
+      GD-->>App: Payment was reversed
     else Not debited
-      RS->>GT: Sync gate
-      alt Suppressed by catalogue, known fingerprint, or cache
-        GT-->>RS: run false
-        RS->>EX: Approved template
-      else Triggered
-        RS->>DR: Sync Safe RCA, 2.5 s
-        alt Returned in budget
-          DR-->>RS: Safe RCA object
+      AG->>MCP: decide
+      MCP->>DEC: Rules and C1 to C7
+      alt Gate suppresses
+        DEC-->>AG: run false
+        AG->>MCP: render_guidance
+      else Gate returns run
+        AG->>MCP: get_safe_rca
+        MCP->>DR: Via cqrs-evidence, 2.5 s
+        alt In budget
+          DR-->>AG: Safe RCA object
         else Deadline exceeded
-          RS-->>App: 202 poll. Async from here
-          DR-->>RS: Safe RCA later, or sanitize failure
+          AG-->>App: 202 poll
+          DR-->>AG: Safe RCA later, or sanitize failure
         end
-        RS->>EX: Compose from template
-        opt Paraphrase flag, cache miss, money allows it
-          EX->>NV: Sync Tier G, capped tokens, no retry on timeout
-          NV-->>EX: Sentence or error
+        AG->>MCP: render_guidance
+        opt Paraphrase flag and cache miss
+          GD->>MG: gRPC
+          MG->>MG: Neev, capped, no retry on timeout
         end
       end
-      EX->>EX: Forbidden-term check, then freeze sentence
-      EX-->>App: Customer message
-      opt Ticket required and customer consented
-        RS->>TK: Async outbox
-        TK-->>App: Provisional reference, then CRM id
+      GD->>GD: Forbidden-term check, then freeze
+      GD-->>App: Customer message
+      opt Ticket required
+        AG->>MCP: propose_ticket
+        MCP->>TK: Async outbox
+        TK-->>App: Provisional reference
       end
     end
   end
@@ -591,7 +585,7 @@ Banking microservices stay in their current namespaces. This design does not mov
 
 ## 9. Component inventory
 
-Fields are split into two tables per layer so the inventory stays reviewable. Every component in the diagrams is listed. Logical roles are marked **in-process** and are not separate deployments.
+Fields are split into two tables per layer so the inventory stays reviewable. Deployable names are HLD §9.4. A logical role in §13.1 is not an extra agent. The tool that implements it is one of the services below.
 
 ### 9.1 Channels and edge
 
@@ -602,7 +596,7 @@ Fields are split into two tables per layer so the inventory stays reviewable. Ev
 | Contact-centre view | Show the frozen sentence for a case the agent is allowed to open | CRM session, CRM reference | Statement DTO, no RCA | Existing CRM screen calling CQRS | HTTPS internal |
 | Drishti console | Engineer investigation | Staff SSO | Internal RCA report | Existing Drishti UI | HTTPS internal |
 | GLB, WAF, Istio ingress | Terminate edge TLS, filter, route | Internet TLS | Mesh request | GCP LB, Cloud Armor, ASM | HTTPS |
-| cqrs-gateway | Prove identity, mask, limit, route query vs command | JWT, body | gRPC to intake or ticket | Go | HTTPS in, gRPC out |
+| cqrs-api | Prove identity, mask, limit, FPN, route query vs command. Release 1 caller is CRM | CRM token or channel JWT, body | gRPC to the orchestrator | Go | HTTPS in, gRPC out |
 
 | Component | State | Security | Scaling | Failure handling | Cost | Observability |
 |---|---|---|---|---|---|---|
@@ -610,19 +604,19 @@ Fields are split into two tables per layer so the inventory stays reviewable. Ev
 | Contact-centre view | None | SSO role `agent`. CRM entitlement checked before the call | With CRM | 404 if the case is not theirs | One read | Audit of each read |
 | Drishti console | None | Staff SSO, not a customer token | Existing | Existing | Existing | Existing |
 | Edge | None | WAF rules, TLS | Managed | Bank standard | LB and WAF, sample denied traffic at 100%, allowed at 1% | Edge logs sampled |
-| cqrs-gateway | Redis rate buckets | JWT `sub` is the only customer id. Body customer id ignored | HPA, min HA floor | Auth down: 503, never skip auth. Redis down: local conservative limit | CPU. One INFO line per request | `cqrs_requests_total`, latency |
+| cqrs-api | Redis rate buckets | CRM principal or JWT `sub` is the only customer id. Body customer id ignored | HPA, min HA floor | Auth down: 503, never skip auth. Redis down: local conservative limit | CPU. One INFO line per request | `cqrs_requests_total`, latency |
 
 ### 9.2 Query and command services
 
 | Component | Responsibility | Inputs | Outputs | Technology | Communication |
 |---|---|---|---|---|---|
-| cqrs-intake | Persist request, dedup, short-circuit cache | Normalised request | resolution id, cache hit or continue | Go | gRPC |
-| cqrs-intent | Catalogue, rules, fingerprint, in-process classifier | Request | IntentDecision | Go, embedded classifier | gRPC |
-| cqrs-resolution | Orchestrate roles, deadline, step cap | IntentDecision | Decision | Go | gRPC, in-process tools |
-| cqrs-rca-gate | C1–C7 / F1–F7 | Intent, health, frequency | run or suppress | Go | gRPC |
-| cqrs-explain | Template render, optional paraphrase, validate, freeze | Decision, locale | Customer payload | Go | gRPC |
-| cqrs-rules | Read MB/NB rules | Customer hash, module, error | Rule hit and snapshot id | Go adapter | gRPC to Common Services |
-| Transaction-status client | Read money state for one owner | Transaction id, customer hash | MoneyMovement | Go | Sync REST/gRPC, 400 ms |
+| cqrs-orchestrator | Persist request, dedup, F7, deadline. Was intake plus the workflow | Normalised request | resolution id, cache hit or continue | Go | gRPC. A2A in release 2 |
+| cqrs-agent | Bounded loop, step cap 3. Only MCP client | Case | Tool plan and final decision | Go | gRPC in, MCP out |
+| cqrs-mcp | Fixed tool catalogue and authz | MCP tool call | gRPC to the owner | Go | MCP in, gRPC out |
+| cqrs-intent | Catalogue, fingerprint, in-process classifier | Request | IntentDecision | Go, embedded classifier | gRPC. Neev via model gateway |
+| cqrs-context | Ownership check and DD-17 status read | Transaction id, customer reference, FPN | MoneyMovement | Go | gRPC to the status API, 400 ms |
+| cqrs-decision | Rules adapter and C1–C7 / F1–F7. Was rules and rca-gate | Intent, context, pattern, health | Decision, run or suppress | Go | gRPC to Common Services for rules |
+| cqrs-guidance | Template render, optional paraphrase, validate, freeze. Was explain | Decision, locale, audience | Frozen sentence | Go | gRPC. Paraphrase via model gateway |
 | cqrs-knowledge | Search sanitised chunks | Masked context | Safe snippets | Go, pgvector | gRPC |
 | model-gateway | Only Neev client. Caps, cache, budget | Classify or paraphrase or batch embed | Structured output or BUDGET_EXHAUSTED | Go | gRPC in, HTTPS to Neev |
 | cqrs-ticket | Execute ticket decision, dedup, complaint clock | Outbox event | CRM and SNOW ids | Go | Pub/Sub, REST |
@@ -835,7 +829,7 @@ Measured inputs Phase 0 must collect before anyone quotes a rupee total: CQRS re
 
 ### 13.1 Parent and roles
 
-The parent is `cqrs-resolution`. It is a bounded loop, not an open planner. Maximum 3 tool steps, one wall-clock budget (6 s sync, 30 s async), and a hard stop. It cannot add a tool at runtime.
+The parent is `cqrs-agent`, called by `cqrs-orchestrator`. It is a bounded loop, not an open planner. Maximum 3 iterations, one wall-clock budget (6 s sync, 30 s async), and a hard stop. It cannot add a tool at runtime. Tool calls go to `cqrs-mcp` and nowhere else. "Deploy alone" in the table means a separate agent. It does not mean a separate tool service. Those services are HLD §9.4.
 
 | Role | Scope | Allowed tools | Prohibited | Evidence required | Timeout | Escalate when | Deploy alone? |
 |---|---|---|---|---|---|---|---|
@@ -850,13 +844,14 @@ The parent is `cqrs-resolution`. It is a bounded loop, not an open planner. Maxi
 
 | Path | Choice | Why |
 |---|---|---|
-| Role to tool inside resolution | In-process function | A network hop cannot be justified inside one deadline |
-| Resolution to status, rules, safe API, knowledge, explain | gRPC | Already the estate style. Typed, mTLS, no tool-discovery round trip |
-| Explain to Neev | HTTPS behind model-gateway | Single credential, caps, cache |
-| Ticket to CRM and ServiceNow | HTTPS | Vendor APIs |
-| Drishti internal agents to Drishti tools | Existing Drishti mechanism | Do not wrap them in a second protocol for CQRS |
-| MCP | **Not on the customer path.** OPTION for Drishti if several teams must publish tools to internal agents | MCP helps a plugin ecosystem. CQRS has a fixed tool list. An MCP gateway would add a hop, a new identity, and a new place for a tool to be too powerful |
-| A2A | **Not used** | There are no independently deployed customer agents that need to discover each other. A2A would create loops and duplicate investigation |
+| CRM or SDK to `cqrs-api` | HTTPS | The channel and CRM contracts. Query and command planes stay split |
+| AI Banking orchestrator to `cqrs-orchestrator` | A2A, mTLS, release 2 | The bank orchestrator already speaks A2A. CQR implements the server side for one skill |
+| Orchestrator to agent | gRPC, mTLS | Same trust domain. The agent does not sit on the public edge |
+| Agent to `cqrs-mcp` | MCP Streamable HTTP, mTLS | DD-19. One server, the fixed catalogue from HLD §10.5. Stdio is not used between pods |
+| MCP to each tool service | gRPC, mTLS | Typed, no runtime discovery |
+| Intent and guidance to Neev | gRPC to `cqrs-model-gateway`, then HTTPS | DD-11. One credential, caps, cache |
+| Evidence to Drishti | Drishti Safe API | The sanitiser stays in Drishti. CQR does not wrap Drishti's internal agents |
+| Tickets to CRM and ServiceNow | HTTPS | Vendor APIs, outbox |
 
 ### 13.3 Abuse and token controls
 
@@ -1169,7 +1164,7 @@ LLD §16 is the execution plan for these tests.
 |---|---|
 | E1 | Customer plane and Drishti plane do not share data stores or credentials |
 | E2 | Retrieval design D3. D1 and D2 are not the customer path |
-| E3 | Agent roles are in-process. MCP and A2A are not on the customer path |
+| E3 | One MCP server between `cqrs-agent` and the tool services. A2A only from the AI Banking orchestrator to `cqrs-orchestrator`, in release 2. The tool list is fixed |
 | E4 | Payment status is read from the domain API before any RCA or retry sentence |
 | E5 | The model cannot assign a cause grade, a retry flag, or a deep link |
 | E6 | CQRS is not imposed on core banking or payment posting |
@@ -1183,8 +1178,8 @@ LLD §16 is the execution plan for these tests.
 | Alternative | Why not |
 |---|---|
 | One public agent with tools for logs, SQL, and reversals | Breaks the trust boundary and the "do not pay again" rule |
-| A microservice per role, wired with A2A | Latency, failure domains, and loops, without a scaling benefit |
-| MCP gateway in front of five internal tools | Extra hop for a fixed tool list |
+| A microservice per poster box, wired to each other with A2A | Loops and a second orchestrator. CQR's own split is the HLD §9.4 list, and only the bank orchestrator uses A2A |
+| One MCP server per tool, or tools discovered at runtime | Breaks DD-06. There is one `cqrs-mcp` and the catalogue in HLD §10.5 |
 | Event-sourced core banking as a prerequisite | Not required to explain failures, and it is a multi-year programme of its own |
 | Customer-plane BigQuery | Puts the warehouse on the P95 and the raw logs next to the model |
 | Always-on RCA | Cost and latency. The gate exists because of this |
