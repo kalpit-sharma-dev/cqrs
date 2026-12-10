@@ -34,6 +34,7 @@ The prototype footer says the names, amounts, error codes, JIRA keys, policy lim
 | [CN-16-Coverage-for-Management.md](CN-16-Coverage-for-Management.md) | The page for management: component count, the production infra shape, the cost to show, and the banking controls that are in the design. |
 | [CN-17-Service-Detail.md](CN-17-Service-Detail.md) | What each of the eighteen services does: features, calls, data, failure, and the technical bounds. |
 | [CN-18-E2E-Sequence.md](CN-18-E2E-Sequence.md) | One customer case, drawn end to end, with every component on the picture. |
+| [CN-19-CQRS-and-AI-Banking.md](CN-19-CQRS-and-AI-Banking.md) | How CQR stays its own product beside AI Banking, including the one-window rule. |
 
 ## Binding decisions added by this set
 
